@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.view.View
+import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.sin
 
 data class StorePalette(
     val dark: Boolean,
@@ -83,11 +85,163 @@ object StoreTheme {
         }
     }
 
+    fun topRoundedBox(fill: Int, radiusPx: Float): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadii = floatArrayOf(radiusPx, radiusPx, radiusPx, radiusPx, 0f, 0f, 0f, 0f)
+            setColor(fill)
+        }
+    }
+
     fun gradientCard(startCol: Int, endCol: Int, radiusPx: Float): GradientDrawable {
         return GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(startCol, endCol)).apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radiusPx
         }
+    }
+}
+
+enum class MaterialIconType {
+    APPS,
+    SEARCH,
+    UPDATES,
+    YOU,
+    THEME_SUN,
+    THEME_MOON,
+    DOWNLOAD_TRAY,
+    REFRESH,
+    CLOSE,
+    CHEVRON_RIGHT
+}
+
+/* Crisp Modern Material 3 Vector Icons (replaces outdated Unicode characters!) */
+class MaterialIconView(
+    context: Context,
+    private val type: MaterialIconType,
+    private val tintColor: Int,
+    private val filled: Boolean = false
+) : View(context) {
+
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+    private val rect = RectF()
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val s = min(w, h)
+        val ox = (w - s) * 0.5f
+        val oy = (h - s) * 0.5f
+
+        canvas.save()
+        canvas.translate(ox, oy)
+        canvas.scale(s / 24f, s / 24f)
+
+        p.color = tintColor
+        p.strokeCap = Paint.Cap.ROUND
+        p.strokeJoin = Paint.Join.ROUND
+        p.strokeWidth = 1.95f
+
+        when (type) {
+            MaterialIconType.APPS -> {
+                /* Modern Play Store 2x2 Rounded Grid */
+                p.style = if (filled) Paint.Style.FILL else Paint.Style.STROKE
+                val r = 2.1f
+                rect.set(3.5f, 3.5f, 10.5f, 10.5f); canvas.drawRoundRect(rect, r, r, p)
+                rect.set(13.5f, 3.5f, 20.5f, 10.5f); canvas.drawRoundRect(rect, r, r, p)
+                rect.set(3.5f, 13.5f, 10.5f, 20.5f); canvas.drawRoundRect(rect, r, r, p)
+                rect.set(13.5f, 13.5f, 20.5f, 20.5f); canvas.drawRoundRect(rect, r, r, p)
+            }
+            MaterialIconType.SEARCH -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = if (filled) 2.35f else 1.95f
+                canvas.drawCircle(10.5f, 10.5f, 6.5f, p)
+                canvas.drawLine(15.4f, 15.4f, 20.2f, 20.2f, p)
+            }
+            MaterialIconType.UPDATES, MaterialIconType.DOWNLOAD_TRAY -> {
+                /* Clean Material 3 Download-to-Tray Icon */
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = if (filled) 2.25f else 1.95f
+                canvas.drawLine(12f, 4.2f, 12f, 14.5f, p)
+                path.reset()
+                path.moveTo(7.8f, 10.6f)
+                path.lineTo(12f, 14.8f)
+                path.lineTo(16.2f, 10.6f)
+                canvas.drawPath(path, p)
+                path.reset()
+                path.moveTo(4.5f, 16.5f)
+                path.lineTo(4.5f, 18.2f)
+                path.quadTo(4.5f, 19.8f, 6.2f, 19.8f)
+                path.lineTo(17.8f, 19.8f)
+                path.quadTo(19.5f, 19.8f, 19.5f, 18.2f)
+                path.lineTo(19.5f, 16.5f)
+                canvas.drawPath(path, p)
+            }
+            MaterialIconType.YOU -> {
+                /* Play Store Clean User Profile Outline / Filled */
+                p.style = if (filled) Paint.Style.FILL else Paint.Style.STROKE
+                canvas.drawCircle(12f, 8.2f, 3.6f, p)
+                path.reset()
+                path.moveTo(4.8f, 19.6f)
+                path.quadTo(5.6f, 14.2f, 12f, 14.2f)
+                path.quadTo(18.4f, 14.2f, 19.2f, 19.6f)
+                if (filled) path.close()
+                canvas.drawPath(path, p)
+            }
+            MaterialIconType.THEME_SUN -> {
+                /* Crisp Material Sun (Light Theme Switch) */
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 1.9f
+                canvas.drawCircle(12f, 12f, 4.2f, p)
+                for (i in 0 until 8) {
+                    val a = i * Math.PI / 4.0
+                    val x1 = (12.0 + cos(a) * 6.8).toFloat()
+                    val y1 = (12.0 + sin(a) * 6.8).toFloat()
+                    val x2 = (12.0 + cos(a) * 9.0).toFloat()
+                    val y2 = (12.0 + sin(a) * 9.0).toFloat()
+                    canvas.drawLine(x1, y1, x2, y2, p)
+                }
+            }
+            MaterialIconType.THEME_MOON -> {
+                /* Crisp Material Crescent Moon (Dark Theme Switch) */
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 1.95f
+                path.reset()
+                path.moveTo(19.2f, 14.4f)
+                path.cubicTo(17.8f, 15.1f, 16.2f, 15.3f, 14.5f, 14.9f)
+                path.cubicTo(11.1f, 14.1f, 9.0f, 10.6f, 9.8f, 7.2f)
+                path.cubicTo(10.1f, 5.9f, 10.8f, 4.8f, 11.7f, 4.0f)
+                path.cubicTo(7.3f, 4.2f, 3.9f, 7.9f, 4.1f, 12.4f)
+                path.cubicTo(4.3f, 16.9f, 8.1f, 20.3f, 12.6f, 20.1f)
+                path.cubicTo(15.7f, 20.0f, 18.2f, 17.8f, 19.2f, 14.4f)
+                path.close()
+                canvas.drawPath(path, p)
+            }
+            MaterialIconType.REFRESH -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 1.9f
+                rect.set(5f, 5f, 19f, 19f)
+                canvas.drawArc(rect, -35f, 290f, false, p)
+                path.reset()
+                path.moveTo(16.2f, 4.5f); path.lineTo(19.4f, 7.8f); path.lineTo(15.2f, 8.6f)
+                canvas.drawPath(path, p)
+            }
+            MaterialIconType.CLOSE -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 2.0f
+                canvas.drawLine(6.5f, 6.5f, 17.5f, 17.5f, p)
+                canvas.drawLine(17.5f, 6.5f, 6.5f, 17.5f, p)
+            }
+            MaterialIconType.CHEVRON_RIGHT -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 2.0f
+                path.reset()
+                path.moveTo(9.5f, 6.5f); path.lineTo(15.0f, 12.0f); path.lineTo(9.5f, 17.5f)
+                canvas.drawPath(path, p)
+            }
+        }
+        canvas.restore()
     }
 }
 

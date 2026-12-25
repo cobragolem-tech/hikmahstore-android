@@ -1,11 +1,13 @@
 package com.cobragolem.hikmahstore
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 data class StoreSelfUpdate(
     val packageName: String,
@@ -14,6 +16,15 @@ data class StoreSelfUpdate(
     val sizeLabel: String,
     val apkUrl: String,
     val changelog: String
+)
+
+data class FreshDropBanner(
+    val appId: String,
+    val badge: String,
+    val title: String,
+    val subtitle: String,
+    val gradientStart: String,
+    val gradientEnd: String
 )
 
 data class StoreAppItem(
@@ -30,7 +41,8 @@ data class StoreAppItem(
     val tag: String,
     val accentHex: String,
     val iconType: String,
-    val status: String, // "available" or "coming_soon"
+    val status: String,
+    val screenshotsFolder: String,
     val apkUrl: String,
     val whatsNew: String,
     val description: String,
@@ -39,26 +51,27 @@ data class StoreAppItem(
     fun isAvailable(): Boolean = status == "available" && apkUrl.isNotBlank()
 }
 
-data class MerchItem(
-    val title: String,
-    val price: String,
-    val subtitle: String,
-    val accentHex: String
-)
-
 data class StoreCatalog(
     val storeName: String,
     val updatedAt: String,
     val selfUpdate: StoreSelfUpdate?,
-    val apps: List<StoreAppItem>,
-    val merch: List<MerchItem>
+    val freshDrop: FreshDropBanner?,
+    val apps: List<StoreAppItem>
 )
 
 object CatalogRepository {
+    private const val REPO_OWNER = "cobragolem-tech"
+    private const val REPO_NAME = "hikmahstore-android"
     const val CATALOG_URL =
-        "https://raw.githubusercontent.com/cobragolem-tech/hikmahstore-android/main/catalog.json"
+        "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/catalog.json"
+    private const val SCREENSHOTS_INDEX_URL =
+        "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/screenshots/index.json"
+
     private const val PREFS_NAME = "hikmah_store_prefs"
     private const val KEY_CACHED_JSON = "cached_catalog_json"
+
+    /* In-memory session cache for discovered screenshot URLs per folder */
+    private val screenshotCache = mutableMapOf<String, List<String>>()
 
     private val FALLBACK_JSON = """
     {
@@ -66,11 +79,19 @@ object CatalogRepository {
       "updatedAt": "2026-12-25",
       "storeSelfUpdate": {
         "packageName": "com.cobragolem.hikmahstore.android",
-        "versionName": "1.0.0",
-        "versionCode": 1,
+        "versionName": "1.1.0",
+        "versionCode": 2,
         "sizeLabel": "4.2 MB",
-        "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/download/v1.0.0/hikmahstore-android.apk",
-        "changelog": "Initial release of Hikmah Store (Android)."
+        "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/latest/download/hikmahstore-android.apk",
+        "changelog": "Hikmah Store (Android) v1.1.0"
+      },
+      "freshDrop": {
+        "appId": "hikmah-paint",
+        "badge": "Fresh drop • Hikma Foundation",
+        "title": "Paint for Android: Draw & Edit Anywhere",
+        "subtitle": "Windows 11 Fluent Paint with 9 brushes, 23 shapes, layers & Gallery 'Open with Paint'.",
+        "gradientStart": "#1D4ED8",
+        "gradientEnd": "#0EA5E9"
       },
       "apps": [
         {
@@ -88,7 +109,8 @@ object CatalogRepository {
           "accentHex": "#2B9BF0",
           "iconType": "paint",
           "status": "available",
-          "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/download/v1.0.0/hikmah-paint.apk",
+          "screenshotsFolder": "hikmah-paint",
+          "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/latest/download/hikmah-paint.apk",
           "whatsNew": "• Native Windows 11 style Paint for Android\n• Open any photo directly from Gallery / Files / WhatsApp\n• 9 artistic brushes, 23 shapes, layers & transparent PNG export",
           "description": "Fast, zero-ad native Android Paint built by Cobra Golem Tech for the Hikmah ecosystem. Open images directly from Gallery or File Manager using 'Open with Paint', draw smoothly with 9 artistic brushes, 23 vector shapes, layers, and save PNGs straight to Pictures/HikmahPaint.",
           "platforms": ["Android", "Hikmah OS (Linux)"]
@@ -108,6 +130,7 @@ object CatalogRepository {
           "accentHex": "#22B14C",
           "iconType": "waqt",
           "status": "coming_soon",
+          "screenshotsFolder": "hikmah-waqt",
           "apkUrl": "",
           "whatsNew": "• Launching soon exclusively on Hikmah Store",
           "description": "100% ad-free, offline Sunni Hanafi (Misl-e-Sani) Namaz timings, Qibla compass, Digital Tasbih, Masnoon Duas and Sehri/Iftar alerts.",
@@ -128,6 +151,7 @@ object CatalogRepository {
           "accentHex": "#00A2E8",
           "iconType": "connect",
           "status": "coming_soon",
+          "screenshotsFolder": "hikmah-connect",
           "apkUrl": "",
           "whatsNew": "• Launching soon for Hikmah OS 2.0 + Android",
           "description": "Connect your Android phone seamlessly to Hikmah OS desktop over local Wi-Fi — instant file transfer, shared clipboard sync, and phone notifications.",
@@ -148,6 +172,7 @@ object CatalogRepository {
           "accentHex": "#FF7F27",
           "iconType": "scan",
           "status": "coming_soon",
+          "screenshotsFolder": "hikmah-scan",
           "apkUrl": "",
           "whatsNew": "• Zero-watermark student & teacher document scanner",
           "description": "Scan notes, books, and documents to crisp PDF completely offline with auto-crop and clean B&W filter — zero watermarks, zero subscriptions.",
@@ -155,8 +180,8 @@ object CatalogRepository {
         },
         {
           "id": "hikma-hub",
-          "name": "Hikma Hub & Focus",
-          "subtitle": "Foundation • Seminars • Study Focus",
+          "name": "Hikma Hub",
+          "subtitle": "Foundation • Live Programs • Namaz • Updates",
           "category": "Deen",
           "developer": "Hikma Foundation",
           "packageName": "com.cobragolem.hikmahub",
@@ -168,34 +193,101 @@ object CatalogRepository {
           "accentHex": "#8E54E9",
           "iconType": "hub",
           "status": "coming_soon",
+          "screenshotsFolder": "hikma-hub",
           "apkUrl": "",
-          "whatsNew": "• Youth awareness talks, PDF study notes & distraction blocker",
-          "description": "Official Hikma Foundation companion app with youth seminar schedules, downloadable study notes, Reels/Shorts focus timer, and Hikmah wallpapers.",
+          "whatsNew": "• Daily Foundation updates, live programs, Hanafi Namaz timings & study notes",
+          "description": "Official Hikma Foundation community app for live programs, daily updates, Hanafi Namaz timings, youth seminars, and downloadable resources.",
           "platforms": ["Android"]
-        }
-      ],
-      "merch": [
-        {
-          "title": "Hikmah OS Developer Sticker Pack",
-          "price": "₹99",
-          "subtitle": "Waterproof matte vinyl laptop & phone stickers (6 pcs)",
-          "accentHex": "#1E88E5"
-        },
-        {
-          "title": "Hikma Foundation Youth Edition T-Shirt",
-          "price": "₹499",
-          "subtitle": "100% Cotton Bio-Wash • Minimal Dark Edition",
-          "accentHex": "#22B14C"
-        },
-        {
-          "title": "Cobra Golem × Hikmah Tech Diary",
-          "price": "₹249",
-          "subtitle": "Hardcover A5 ruled notebook for students & devs",
-          "accentHex": "#8E54E9"
         }
       ]
     }
     """.trimIndent()
+
+    private fun httpGetString(urlStr: String, timeoutMs: Int = 7000): String? {
+        return try {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "HikmahStore-Android/1.1")
+                setRequestProperty("Cache-Control", "no-cache")
+            }
+            if (conn.responseCode in 200..299) {
+                val raw = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                conn.disconnect()
+                raw
+            } else {
+                conn.disconnect()
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isImageFile(name: String): Boolean {
+        val low = name.lowercase()
+        return low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".webp")
+    }
+
+    fun clearScreenshotCache() {
+        screenshotCache.clear()
+    }
+
+    /*
+     * Automatically discovers ANY image filenames inside `screenshots/<folder>/` on GitHub!
+     * 1. Checks fast rate-limit-free `screenshots/index.json` (auto-updated by GitHub Actions on push)
+     * 2. Falls back to GitHub Contents API `api.github.com/repos/.../contents/screenshots/<folder>`
+     *    so newly uploaded screenshots show up immediately even before Actions runs!
+     * Returns emptyList() if folder has no images — UI hides the screenshots section cleanly.
+     */
+    fun fetchAppScreenshots(folderName: String): List<String> {
+        if (folderName.isBlank()) return emptyList()
+        screenshotCache[folderName]?.let { return it }
+
+        val urls = ArrayList<String>()
+
+        /* Primary: zero-rate-limit raw index.json */
+        val indexRaw = httpGetString(SCREENSHOTS_INDEX_URL)
+        if (!indexRaw.isNullOrBlank()) {
+            try {
+                val root = JSONObject(indexRaw)
+                val arr = root.optJSONArray(folderName)
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val file = arr.optString(i, "")
+                        if (isImageFile(file)) {
+                            val enc = URLEncoder.encode(file, "UTF-8").replace("+", "%20")
+                            urls.add("https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/screenshots/$folderName/$enc")
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        /* Fallback: live GitHub Contents API (discovers ANY filename instantly) */
+        if (urls.isEmpty()) {
+            val apiUrl = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/contents/screenshots/$folderName?ref=main"
+            val apiRaw = httpGetString(apiUrl)
+            if (!apiRaw.isNullOrBlank()) {
+                try {
+                    val arr = JSONArray(apiRaw)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        val type = obj.optString("type", "")
+                        val name = obj.optString("name", "")
+                        val dl = obj.optString("download_url", "")
+                        if (type == "file" && isImageFile(name) && dl.isNotBlank()) {
+                            urls.add(dl)
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+
+        screenshotCache[folderName] = urls
+        return urls
+    }
 
     fun loadCachedOrFallback(context: Context): StoreCatalog {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -209,27 +301,15 @@ object CatalogRepository {
     }
 
     fun fetchRemoteCatalog(context: Context): StoreCatalog? {
+        val raw = httpGetString(CATALOG_URL, 8000) ?: return null
         return try {
-            val conn = (URL(CATALOG_URL).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "HikmahStore-Android/1.0")
-                setRequestProperty("Cache-Control", "no-cache")
-            }
-            if (conn.responseCode in 200..299) {
-                val raw = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-                conn.disconnect()
-                val parsed = parseCatalog(raw)
-                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString(KEY_CACHED_JSON, raw)
-                    .apply()
-                parsed
-            } else {
-                conn.disconnect()
-                null
-            }
+            val parsed = parseCatalog(raw)
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_CACHED_JSON, raw)
+                .apply()
+            clearScreenshotCache()
+            parsed
         } catch (_: Exception) {
             null
         }
@@ -244,11 +324,23 @@ object CatalogRepository {
         val selfUpdate = if (selfObj != null) {
             StoreSelfUpdate(
                 packageName = selfObj.optString("packageName", "com.cobragolem.hikmahstore.android"),
-                versionName = selfObj.optString("versionName", "1.0.0"),
-                versionCode = selfObj.optInt("versionCode", 1),
+                versionName = selfObj.optString("versionName", "1.1.0"),
+                versionCode = selfObj.optInt("versionCode", 2),
                 sizeLabel = selfObj.optString("sizeLabel", "4.2 MB"),
                 apkUrl = selfObj.optString("apkUrl", ""),
                 changelog = selfObj.optString("changelog", "")
+            )
+        } else null
+
+        val fdObj = root.optJSONObject("freshDrop")
+        val freshDrop = if (fdObj != null) {
+            FreshDropBanner(
+                appId = fdObj.optString("appId", ""),
+                badge = fdObj.optString("badge", "Fresh drop • Hikma Foundation"),
+                title = fdObj.optString("title", ""),
+                subtitle = fdObj.optString("subtitle", ""),
+                gradientStart = fdObj.optString("gradientStart", "#1D4ED8"),
+                gradientEnd = fdObj.optString("gradientEnd", "#0EA5E9")
             )
         } else null
 
@@ -263,9 +355,10 @@ object CatalogRepository {
                     for (j in 0 until pArr.length()) pList.add(pArr.getString(j))
                 }
                 if (pList.isEmpty()) pList.add("Android")
+                val idVal = o.optString("id", "app_$i")
                 apps.add(
                     StoreAppItem(
-                        id = o.optString("id", "app_$i"),
+                        id = idVal,
                         name = o.optString("name", "Hikmah App"),
                         subtitle = o.optString("subtitle", ""),
                         category = o.optString("category", "Utilities"),
@@ -279,6 +372,7 @@ object CatalogRepository {
                         accentHex = o.optString("accentHex", "#1E88E5"),
                         iconType = o.optString("iconType", "default"),
                         status = o.optString("status", "coming_soon"),
+                        screenshotsFolder = o.optString("screenshotsFolder", idVal),
                         apkUrl = o.optString("apkUrl", ""),
                         whatsNew = o.optString("whatsNew", ""),
                         description = o.optString("description", ""),
@@ -287,23 +381,7 @@ object CatalogRepository {
                 )
             }
         }
-
-        val merch = ArrayList<MerchItem>()
-        val mArr = root.optJSONArray("merch")
-        if (mArr != null) {
-            for (i in 0 until mArr.length()) {
-                val m = mArr.getJSONObject(i)
-                merch.add(
-                    MerchItem(
-                        title = m.optString("title", ""),
-                        price = m.optString("price", ""),
-                        subtitle = m.optString("subtitle", ""),
-                        accentHex = m.optString("accentHex", "#1E88E5")
-                    )
-                )
-            }
-        }
-        return StoreCatalog(storeName, updatedAt, selfUpdate, apps, merch)
+        return StoreCatalog(storeName, updatedAt, selfUpdate, freshDrop, apps)
     }
 }
 

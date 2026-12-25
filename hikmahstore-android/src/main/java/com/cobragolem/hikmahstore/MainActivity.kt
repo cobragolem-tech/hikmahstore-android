@@ -3,10 +3,12 @@ package com.cobragolem.hikmahstore
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextUtils
@@ -14,12 +16,16 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.graphics.Outline
 import android.widget.*
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
@@ -29,17 +35,19 @@ class MainActivity : AppCompatActivity() {
         const val KEY_THEME = "theme_mode" // 0=dark, 1=light
         const val KEY_RECENT = "recent_searches"
         const val REPO_URL = "https://github.com/cobragolem-tech/hikmahstore-android"
-        const val STORE_BUILD_VERSION = "1.0.0"
-        const val STORE_VERSION_CODE = 1
+        const val STORE_BUILD_VERSION = "1.1.0"
+        const val STORE_VERSION_CODE = 2
     }
 
     private var darkMode = true
     private var activeTab = 0 // 0=Apps, 1=Search, 2=Updates, 3=You
     private var selectedCategory = "All"
     private var searchQuery = ""
-    private var catalog: StoreCatalog = CatalogRepository.parseCatalog("""{"apps":[],"merch":[]}""")
+    private var catalog: StoreCatalog = CatalogRepository.parseCatalog("""{"apps":[]}""")
 
-    private val activeDownloads = mutableMapOf<String, Int>() // appId -> percent
+    private val activeDownloads = mutableMapOf<String, Int>()
+    private val bitmapCache = mutableMapOf<String, Bitmap>()
+
     private var openSheetDialog: BottomSheetDialog? = null
     private var openSheetAppId: String? = null
     private var openSheetProgressBar: ProgressBar? = null
@@ -50,7 +58,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var topBar: LinearLayout
     private lateinit var contentContainer: FrameLayout
     private lateinit var bottomNav: LinearLayout
-    private val navItems = mutableListOf<Triple<LinearLayout, TextView, TextView>>()
 
     private fun pal(): StorePalette = if (darkMode) StoreTheme.DARK else StoreTheme.LIGHT
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
@@ -68,7 +75,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        /* Refresh installed/uninstalled status immediately when returning from Android installer */
+        rebuildChrome()
         renderCurrentTab()
     }
 
@@ -78,8 +85,9 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (remote != null) {
                     catalog = remote
+                    rebuildChrome()
                     renderCurrentTab()
-                    if (!silent) Toast.makeText(this, "Catalog updated from GitHub", Toast.LENGTH_SHORT).show()
+                    if (!silent) Toast.makeText(this, "Catalog synced from GitHub", Toast.LENGTH_SHORT).show()
                 } else if (!silent) {
                     Toast.makeText(this, "Using offline catalog", Toast.LENGTH_SHORT).show()
                 }
@@ -87,7 +95,7 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    /* ==================== MAIN SHELL (TOP BAR + CONTENT + PLAY STORE BOTTOM NAV) ==================== */
+    /* ==================== MAIN SHELL (MODERN MATERIAL 3 CHROME) ==================== */
 
     private fun buildShell() {
         rootLayout = LinearLayout(this).apply {
@@ -111,7 +119,7 @@ class MainActivity : AppCompatActivity() {
         bottomNav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(8))
+            setPadding(dp(6), dp(8), dp(6), dp(8))
         }
 
         rootLayout.addView(topBar)
@@ -143,6 +151,42 @@ class MainActivity : AppCompatActivity() {
         return cnt
     }
 
+    private fun makeCircleIconButton(
+        iconType: MaterialIconType,
+        badgeCount: Int = 0,
+        onClick: () -> Unit
+    ): FrameLayout {
+        val p = pal()
+        val wrap = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+                setMargins(0, 0, dp(8), 0)
+            }
+            background = StoreTheme.roundedBox(p.surface, dp(19).toFloat())
+            setOnClickListener { onClick() }
+        }
+        val icon = MaterialIconView(this, iconType, p.textPrimary, filled = false).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
+        }
+        wrap.addView(icon)
+
+        if (badgeCount > 0) {
+            val badge = TextView(this).apply {
+                text = if (badgeCount > 9) "9+" else badgeCount.toString()
+                textSize = 9.5f
+                includeFontPadding = false
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(p.primaryBtnText)
+                gravity = Gravity.CENTER
+                background = StoreTheme.roundedBox(p.primaryBtnBg, dp(8).toFloat())
+                layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.TOP or Gravity.END).apply {
+                    setMargins(0, dp(1), dp(1), 0)
+                }
+            }
+            wrap.addView(badge)
+        }
+        return wrap
+    }
+
     private fun rebuildChrome() {
         val p = pal()
         applySystemBars()
@@ -150,14 +194,15 @@ class MainActivity : AppCompatActivity() {
         topBar.setBackgroundColor(p.bg)
         bottomNav.setBackgroundColor(p.navBg)
 
-        /* Top Bar (Exact Play Store layout) */
+        /* 1. Modern Material 3 Top Bar */
         topBar.removeAllViews()
         val storeIcon = AppBadgeIconView(this, "store", "#1E88E5").apply {
             layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
         }
         val storeTitle = TextView(this).apply {
             text = "Hikmah Store"
-            textSize = 18f
+            textSize = 18.5f
+            includeFontPadding = false
             setTypeface(null, Typeface.BOLD)
             setTextColor(p.textPrimary)
             setPadding(dp(10), 0, 0, 0)
@@ -165,92 +210,100 @@ class MainActivity : AppCompatActivity() {
         }
 
         val pendingUp = countPendingUpdates()
-        val btnUpdIcon = TextView(this).apply {
-            text = if (pendingUp > 0) "↓ $pendingUp" else "↓"
-            textSize = 14f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(if (pendingUp > 0) p.primaryBtnText else p.textPrimary)
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            background = StoreTheme.roundedBox(
-                if (pendingUp > 0) p.primaryBtnBg else p.surface,
-                dp(16).toFloat()
-            )
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, dp(8), 0) }
-            setOnClickListener { switchTab(2) }
+        val btnUpd = makeCircleIconButton(MaterialIconType.DOWNLOAD_TRAY, pendingUp) {
+            switchTab(2)
+        }
+        val btnTheme = makeCircleIconButton(
+            if (darkMode) MaterialIconType.THEME_SUN else MaterialIconType.THEME_MOON
+        ) {
+            toggleTheme()
         }
 
-        val btnThemeIcon = TextView(this).apply {
-            text = if (darkMode) "☀" else "☾"
-            textSize = 16f
-            setTextColor(p.textPrimary)
-            gravity = Gravity.CENTER
-            setPadding(dp(9), dp(4), dp(9), dp(4))
-            background = StoreTheme.roundedBox(p.surface, dp(16).toFloat())
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, dp(8), 0) }
-            setOnClickListener { toggleTheme() }
-        }
-
-        /* Circular Cobra Golem / Hikma Profile Avatar (opens Play Store Profile Sheet) */
         val avatar = TextView(this).apply {
             text = "CG"
             textSize = 12f
+            includeFontPadding = false
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            background = StoreTheme.roundedBox(Color.parseColor("#1E88E5"), dp(17).toFloat(), p.accentBlue, dp(2))
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+            background = StoreTheme.roundedBox(Color.parseColor("#1E88E5"), dp(18).toFloat(), p.accentBlue, dp(2))
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
             setOnClickListener { showProfileSheet() }
         }
 
         topBar.addView(storeIcon)
         topBar.addView(storeTitle)
-        topBar.addView(btnUpdIcon)
-        topBar.addView(btnThemeIcon)
+        topBar.addView(btnUpd)
+        topBar.addView(btnTheme)
         topBar.addView(avatar)
 
-        /* Bottom Navigation Bar (4 Play Store style tabs with pill indicator) */
+        /* 2. Pixel-Aligned Material 3 Bottom Navigation Bar */
         bottomNav.removeAllViews()
-        navItems.clear()
         val tabs = listOf(
-            Triple("⊞", "Apps", 0),
-            Triple("⌕", "Search", 1),
-            Triple("↓", "Updates", 2),
-            Triple("☺", "You", 3)
+            Triple(MaterialIconType.APPS, "Apps", 0),
+            Triple(MaterialIconType.SEARCH, "Search", 1),
+            Triple(MaterialIconType.UPDATES, "Updates", 2),
+            Triple(MaterialIconType.YOU, "You", 3)
         )
-        for ((glyph, label, idx) in tabs) {
+        for ((iconType, label, idx) in tabs) {
+            val active = (idx == activeTab)
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
+                gravity = Gravity.CENTER_HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener { switchTab(idx) }
             }
-            val active = (idx == activeTab)
-            val iconTv = TextView(this).apply {
-                text = glyph
-                textSize = 18f
-                gravity = Gravity.CENTER
-                setTextColor(if (active) p.navActiveIcon else p.navIdleIcon)
-                background = if (active) StoreTheme.roundedBox(p.navActivePill, dp(16).toFloat()) else null
-                layoutParams = LinearLayout.LayoutParams(dp(58), dp(30))
+
+            /* Pill container with perfectly centered Material vector icon */
+            val pill = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(60), dp(30)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                }
+                background = if (active) StoreTheme.roundedBox(p.navActivePill, dp(15).toFloat()) else null
             }
+            val iconView = MaterialIconView(
+                this,
+                iconType,
+                if (active) p.navActiveIcon else p.navIdleIcon,
+                filled = active
+            ).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
+            }
+            pill.addView(iconView)
+
+            /* Red/blue update dot on Updates tab if update pending */
+            if (idx == 2 && pendingUp > 0 && !active) {
+                val dot = View(this).apply {
+                    background = StoreTheme.roundedBox(p.accentBlue, dp(4).toFloat())
+                    layoutParams = FrameLayout.LayoutParams(dp(7), dp(7), Gravity.TOP or Gravity.END).apply {
+                        setMargins(0, dp(3), dp(14), 0)
+                    }
+                }
+                pill.addView(dot)
+            }
+
+            /* Strictly centered label with zero font-padding drift */
             val lblTv = TextView(this).apply {
                 text = label
-                textSize = 11f
+                textSize = 11.5f
+                includeFontPadding = false
+                gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
+                maxLines = 1
                 setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
                 setTextColor(if (active) p.accentBlue else p.textSecondary)
-                setPadding(0, dp(3), 0, 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setMargins(0, dp(5), 0, 0)
+                }
             }
-            item.addView(iconTv)
+
+            item.addView(pill)
             item.addView(lblTv)
             bottomNav.addView(item)
-            navItems.add(Triple(item, iconTv, lblTv))
         }
     }
 
@@ -278,19 +331,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /* ==================== TAB 0: PLAY STORE APPS HOME ==================== */
+    /* ==================== TAB 0: APPS HOME (DYNAMIC FRESH DROP + UPDATES-FIRST SORT) ==================== */
 
     private fun buildAppsHomeTab(): View {
         val p = pal()
-        val scroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-        }
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, 0, 0, dp(24))
         }
 
-        /* 1. Horizontal Category Filter Chips (Play Store top chips) */
+        /* 1. Horizontal Category Filter Chips */
         val chipScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val chipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -302,9 +353,10 @@ class MainActivity : AppCompatActivity() {
             val chip = TextView(this).apply {
                 text = cat
                 textSize = 13f
+                includeFontPadding = false
                 setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
                 setTextColor(if (active) p.chipActiveText else p.textPrimary)
-                setPadding(dp(16), dp(8), dp(16), dp(8))
+                setPadding(dp(16), dp(9), dp(16), dp(9))
                 background = StoreTheme.roundedBox(
                     if (active) p.chipActiveBg else p.chipBg,
                     dp(20).toFloat(),
@@ -325,8 +377,14 @@ class MainActivity : AppCompatActivity() {
         chipScroll.addView(chipRow)
         body.addView(chipScroll)
 
-        /* 2. Featured Hero Card (Exact match to Play Store 'Fresh drops' card) */
-        val featuredApp = catalog.apps.firstOrNull { it.isAvailable() } ?: catalog.apps.firstOrNull()
+        /* 2. Auto-Fetchable Fresh Drop Hero Banner (100% driven by catalog.json!) */
+        val fd = catalog.freshDrop
+        val featuredApp = if (fd != null && fd.appId.isNotBlank()) {
+            catalog.apps.firstOrNull { it.id == fd.appId } ?: catalog.apps.firstOrNull { it.isAvailable() }
+        } else {
+            catalog.apps.firstOrNull { it.isAvailable() }
+        }
+
         if (featuredApp != null && selectedCategory == "All") {
             val heroCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -338,37 +396,43 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { showAppDetailSheet(featuredApp) }
             }
 
+            val startCol = try {
+                Color.parseColor(fd?.gradientStart ?: "#1D4ED8")
+            } catch (_: Exception) { Color.parseColor("#1D4ED8") }
+            val endCol = try {
+                Color.parseColor(fd?.gradientEnd ?: "#0EA5E9")
+            } catch (_: Exception) { Color.parseColor("#0EA5E9") }
+
             val banner = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = StoreTheme.gradientCard(
-                    Color.parseColor("#1D4ED8"),
-                    Color.parseColor("#0EA5E9"),
-                    dp(18).toFloat()
-                )
+                background = StoreTheme.gradientCard(startCol, endCol, dp(18).toFloat())
                 setPadding(dp(16), dp(16), dp(16), dp(18))
             }
             val badge = TextView(this).apply {
-                text = "Fresh drop • Hikma Foundation"
+                text = fd?.badge?.takeIf { it.isNotBlank() } ?: "Fresh drop • Hikma Foundation"
                 textSize = 11f
+                includeFontPadding = false
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.parseColor("#0F172A"))
                 background = StoreTheme.roundedBox(Color.parseColor("#E0F2FE"), dp(12).toFloat())
-                setPadding(dp(10), dp(4), dp(10), dp(4))
+                setPadding(dp(10), dp(5), dp(10), dp(5))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             }
             val hTitle = TextView(this).apply {
-                text = "Paint for Android: Draw & Edit Anywhere"
+                text = fd?.title?.takeIf { it.isNotBlank() } ?: featuredApp.name
                 textSize = 19f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.WHITE)
                 setPadding(0, dp(14), 0, dp(4))
             }
             val hSub = TextView(this).apply {
-                text = "Windows 11 Fluent Paint with 9 brushes, 23 shapes, layers & Gallery 'Open with Paint'."
+                text = fd?.subtitle?.takeIf { it.isNotBlank() } ?: featuredApp.description
                 textSize = 13f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
                 setTextColor(Color.parseColor("#E0F2FE"))
             }
             banner.addView(badge)
@@ -376,12 +440,11 @@ class MainActivity : AppCompatActivity() {
             banner.addView(hSub)
             heroCard.addView(banner)
 
-            /* Bottom strip of hero card with app icon + Open/Install button */
             heroCard.addView(buildAppRow(featuredApp, showDivider = false, padH = 14))
             body.addView(heroCard)
         }
 
-        /* 3. Section Header: Recommended by Hikma Foundation */
+        /* 3. Section Header + Priority-Sorted Official Apps (UPDATES FIRST!) */
         val secHdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -394,29 +457,48 @@ class MainActivity : AppCompatActivity() {
             setTextColor(p.textPrimary)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val secRefresh = TextView(this).apply {
-            text = "↻ Refresh"
-            textSize = 12f
-            setTextColor(p.accentBlue)
+        val refBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(4), dp(4), dp(4))
             setOnClickListener { refreshCatalogAsync(silent = false) }
         }
+        refBtn.addView(MaterialIconView(this, MaterialIconType.REFRESH, p.accentBlue).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(15), dp(15)).apply { setMargins(0, 0, dp(5), 0) }
+        })
+        refBtn.addView(TextView(this).apply {
+            text = "Refresh"
+            textSize = 12f
+            includeFontPadding = false
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(p.accentBlue)
+        })
         secHdr.addView(secTitle)
-        secHdr.addView(secRefresh)
+        secHdr.addView(refBtn)
         body.addView(secHdr)
 
-        val filtered = if (selectedCategory == "All") catalog.apps
+        val baseList = if (selectedCategory == "All") catalog.apps
                        else catalog.apps.filter { it.category.equals(selectedCategory, ignoreCase = true) }
 
-        if (filtered.isEmpty()) {
-            body.addView(makeEmptyMessage("No apps in $selectedCategory yet."))
-        } else {
-            for (app in filtered) {
-                body.addView(buildAppRow(app, showDivider = true, padH = 16))
+        /* Priority Sort: 0 = Update Available -> 1 = Available/Installed -> 2 = Coming Soon */
+        val sortedApps = baseList.sortedBy { app ->
+            if (!app.isAvailable()) {
+                2
+            } else {
+                val st = ApkInstaller.getInstalledMeta(this, app.packageName, app.versionCode).state
+                if (st == InstallState.UPDATE_AVAILABLE) 0 else 1
             }
         }
 
-        /* 4. Trust & Zero-Ads Footer Banner */
+        if (sortedApps.isEmpty()) {
+            body.addView(makeEmptyMessage("No apps in $selectedCategory yet."))
+        } else {
+            sortedApps.forEachIndexed { i, app ->
+                body.addView(buildAppRow(app, showDivider = i < sortedApps.lastIndex, padH = 16))
+            }
+        }
+
+        /* 4. Trust Banner */
         val trustBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = StoreTheme.roundedBox(p.surface, dp(14).toFloat())
@@ -433,7 +515,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(p.accentBlue)
         })
         trustBox.addView(TextView(this).apply {
-            text = "Every app on Hikmah Store is built and signed by Cobra Golem Tech & Hikma Foundation — directly fetched from verified GitHub releases."
+            text = "Official Android apps by Hikma Foundation & Cobra Golem Tech — installed directly from verified GitHub releases."
             textSize = 12f
             setTextColor(p.textSecondary)
             setPadding(0, dp(4), 0, 0)
@@ -444,7 +526,7 @@ class MainActivity : AppCompatActivity() {
         return scroll
     }
 
-    /* ==================== TAB 1: PLAY STORE SEARCH ==================== */
+    /* ==================== TAB 1: SEARCH ==================== */
 
     private fun buildSearchTab(): View {
         val p = pal()
@@ -453,7 +535,6 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(p.bg)
         }
 
-        /* Rounded Play Store Search Pill */
         val searchPill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -464,14 +545,11 @@ class MainActivity : AppCompatActivity() {
                 dp(48)
             ).apply { setMargins(dp(14), dp(12), dp(14), dp(10)) }
         }
-        val icSearch = TextView(this).apply {
-            text = "⌕"
-            textSize = 18f
-            setTextColor(p.textSecondary)
-            setPadding(0, 0, dp(10), 0)
-        }
-        val resultsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        searchPill.addView(MaterialIconView(this, MaterialIconType.SEARCH, p.textSecondary).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { setMargins(0, 0, dp(12), 0) }
+        })
 
+        val resultsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val etSearch = EditText(this).apply {
             hint = "Search Hikmah apps & tools"
             setHintTextColor(p.textSecondary)
@@ -483,18 +561,18 @@ class MainActivity : AppCompatActivity() {
             setSelection(searchQuery.length)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val btnClear = TextView(this).apply {
-            text = "✕"
-            textSize = 15f
-            setTextColor(p.textSecondary)
-            setPadding(dp(10), dp(4), dp(6), dp(4))
+        val btnClear = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
             visibility = if (searchQuery.isNotEmpty()) View.VISIBLE else View.GONE
             setOnClickListener {
                 searchQuery = ""
                 etSearch.setText("")
             }
         }
-        searchPill.addView(icSearch)
+        btnClear.addView(MaterialIconView(this, MaterialIconType.CLOSE, p.textSecondary).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+        })
+
         searchPill.addView(etSearch)
         searchPill.addView(btnClear)
         wrap.addView(searchPill)
@@ -520,8 +598,9 @@ class MainActivity : AppCompatActivity() {
                     val pill = TextView(this).apply {
                         text = qc
                         textSize = 13f
+                        includeFontPadding = false
                         setTextColor(p.textPrimary)
-                        setPadding(dp(16), dp(8), dp(16), dp(8))
+                        setPadding(dp(16), dp(9), dp(16), dp(9))
                         background = StoreTheme.roundedBox(p.surface, dp(18).toFloat(), p.outlineStroke, dp(1))
                         layoutParams = LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -552,21 +631,19 @@ class MainActivity : AppCompatActivity() {
                                 etSearch.setSelection(term.length)
                             }
                         }
+                        rRow.addView(MaterialIconView(this, MaterialIconType.SEARCH, p.textSecondary).apply {
+                            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { setMargins(0, 0, dp(12), 0) }
+                        })
                         rRow.addView(TextView(this).apply {
-                            text = "↺   $term"
+                            text = term
                             textSize = 14f
                             setTextColor(p.textPrimary)
                             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                         })
-                        rRow.addView(TextView(this).apply {
-                            text = "↖"
-                            textSize = 15f
-                            setTextColor(p.textSecondary)
-                        })
                         resultsBox.addView(rRow)
                     }
                 }
-                resultsBox.addView(makeSectionHeading("Suggested for You"))
+                resultsBox.addView(makeSectionHeading("All Hikmah Apps"))
                 for (app in catalog.apps) {
                     resultsBox.addView(buildAppRow(app, showDivider = true, padH = 16))
                 }
@@ -618,7 +695,7 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
-    /* ==================== TAB 2: PLAY STORE DOWNLOADS & UPDATES ==================== */
+    /* ==================== TAB 2: DOWNLOADS & UPDATES ==================== */
 
     private fun buildUpdatesTab(): View {
         val p = pal()
@@ -642,7 +719,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        /* Header Row: "Available updates (N)" + "Update all" pill (Exact Play Store 18950.jpg!) */
         val hdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -658,10 +734,11 @@ class MainActivity : AppCompatActivity() {
         val btnUpAll = TextView(this).apply {
             text = if (updatesList.isNotEmpty()) "Update all" else "Check updates"
             textSize = 13f
+            includeFontPadding = false
             setTypeface(null, Typeface.BOLD)
             setTextColor(p.primaryBtnText)
             background = StoreTheme.roundedBox(p.primaryBtnBg, dp(20).toFloat())
-            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setPadding(dp(16), dp(9), dp(16), dp(9))
             setOnClickListener {
                 if (updatesList.isNotEmpty()) {
                     startDownloadFlow(updatesList.first())
@@ -673,7 +750,7 @@ class MainActivity : AppCompatActivity() {
         hdr.addView(btnUpAll)
         body.addView(hdr)
 
-        /* Self-Update Banner if Hikmah Store has newer version */
+        /* Store Self-Update Card */
         val self = catalog.selfUpdate
         if (self != null && self.versionCode > STORE_VERSION_CODE && self.apkUrl.isNotBlank()) {
             val selfCard = LinearLayout(this).apply {
@@ -712,22 +789,22 @@ class MainActivity : AppCompatActivity() {
         if (updatesList.isEmpty()) {
             body.addView(makeEmptyMessage("All installed Hikmah apps are up to date."))
         } else {
-            for (app in updatesList) {
-                body.addView(buildAppRow(app, showDivider = true, padH = 16))
+            updatesList.forEachIndexed { i, app ->
+                body.addView(buildAppRow(app, showDivider = i < updatesList.lastIndex, padH = 16))
             }
         }
 
         if (installedList.isNotEmpty()) {
             body.addView(makeSectionHeading("Installed Hikmah Apps (${installedList.size})"))
-            for (app in installedList) {
-                body.addView(buildAppRow(app, showDivider = true, padH = 16))
+            installedList.forEachIndexed { i, app ->
+                body.addView(buildAppRow(app, showDivider = i < installedList.lastIndex, padH = 16))
             }
         }
 
         if (availableList.isNotEmpty()) {
             body.addView(makeSectionHeading("Ready to Install (${availableList.size})"))
-            for (app in availableList) {
-                body.addView(buildAppRow(app, showDivider = true, padH = 16))
+            availableList.forEachIndexed { i, app ->
+                body.addView(buildAppRow(app, showDivider = i < availableList.lastIndex, padH = 16))
             }
         }
 
@@ -735,7 +812,7 @@ class MainActivity : AppCompatActivity() {
         return scroll
     }
 
-    /* ==================== TAB 3: YOU / MERCH / SETTINGS / ABOUT ==================== */
+    /* ==================== TAB 3: YOU (CLEAN SETTINGS + ABOUT — MERCH REMOVED FOR NOW) ==================== */
 
     private fun buildYouTab(): View {
         val p = pal()
@@ -745,7 +822,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(14), dp(8), dp(14), dp(28))
         }
 
-        /* 1. Hikma Foundation Identity Card (Matches Play Store 18946.jpg!) */
         val idCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -771,10 +847,11 @@ class MainActivity : AppCompatActivity() {
         val badgeOff = TextView(this).apply {
             text = "Official • v$STORE_BUILD_VERSION"
             textSize = 11f
+            includeFontPadding = false
             setTypeface(null, Typeface.BOLD)
             setTextColor(p.chipActiveText)
             background = StoreTheme.roundedBox(p.chipActiveBg, dp(10).toFloat())
-            setPadding(dp(8), dp(2), dp(8), dp(2))
+            setPadding(dp(8), dp(3), dp(8), dp(3))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -784,47 +861,6 @@ class MainActivity : AppCompatActivity() {
         idCard.addView(idTxt)
         body.addView(idCard)
 
-        /* 2. Hikma Foundation Merch & Support (Integrated inside Store — no separate Merch APK needed!) */
-        body.addView(makeSectionHeading("Hikma Merch & Support", padH = 2))
-        for (m in catalog.merch) {
-            val mCard = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = StoreTheme.roundedBox(p.surface, dp(14).toFloat())
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 0, dp(8)) }
-            }
-            val swatch = View(this).apply {
-                val c = try { Color.parseColor(m.accentHex) } catch (_: Exception) { p.accentBlue }
-                background = StoreTheme.roundedBox(c, dp(10).toFloat())
-                layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
-            }
-            val mTxt = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), 0, dp(8), 0)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            mTxt.addView(TextView(this).apply {
-                text = m.title
-                textSize = 14f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
-            })
-            mTxt.addView(TextView(this).apply {
-                text = "${m.price}  •  ${m.subtitle}"
-                textSize = 12f; setTextColor(p.textSecondary)
-            })
-            mCard.addView(swatch)
-            mCard.addView(mTxt)
-            mCard.addView(makeActionPill("Order", filled = false) {
-                val msg = Uri.encode("Assalamu Alaikum! Mujhe Hikma Foundation ka '${m.title}' (${m.price}) order karna hai.")
-                openExternalUrl("https://wa.me/?text=$msg")
-            })
-            body.addView(mCard)
-        }
-
-        /* 3. Settings Section (Matches Play Store 18948.jpg!) */
         body.addView(makeSectionHeading("Settings", padH = 2))
         val setGroup = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -837,7 +873,7 @@ class MainActivity : AppCompatActivity() {
         setGroup.addView(makeDivider())
         setGroup.addView(makeSettingsRow(
             "Manage apps & updates",
-            "Check installed Hikmah apps & pending updates"
+            "View installed Hikmah apps & pending updates"
         ) { switchTab(2) })
         setGroup.addView(makeDivider())
         setGroup.addView(makeSettingsRow(
@@ -845,13 +881,15 @@ class MainActivity : AppCompatActivity() {
             "Cached APKs: ${ApkInstaller.getCacheSizeLabel(this)} — tap to clear"
         ) {
             ApkInstaller.clearApkCache(this)
-            Toast.makeText(this, "APK cache cleared", Toast.LENGTH_SHORT).show()
+            CatalogRepository.clearScreenshotCache()
+            bitmapCache.clear()
+            Toast.makeText(this, "Cache cleared", Toast.LENGTH_SHORT).show()
             renderCurrentTab()
         })
         setGroup.addView(makeDivider())
         setGroup.addView(makeSettingsRow(
             "Refresh Store catalog",
-            "Sync latest apps & versions from GitHub (${catalog.updatedAt})"
+            "Sync latest apps & screenshots from GitHub (${catalog.updatedAt})"
         ) { refreshCatalogAsync(silent = false) })
         setGroup.addView(makeDivider())
         setGroup.addView(makeSettingsRow(
@@ -864,7 +902,7 @@ class MainActivity : AppCompatActivity() {
         return scroll
     }
 
-    /* ==================== SHARED APP ROW & PLAY STORE DETAIL BOTTOM SHEET ==================== */
+    /* ==================== APP ROW & PLAY STORE DETAIL SHEET + AUTO SCREENSHOTS ==================== */
 
     private fun buildAppRow(
         app: StoreAppItem,
@@ -917,13 +955,16 @@ class MainActivity : AppCompatActivity() {
             dlPct != null -> if (dlPct >= 0) "Downloading $dlPct%..." else "Downloading..."
             !app.isAvailable() -> "${app.sizeLabel}  •  Coming Soon"
             meta.state == InstallState.INSTALLED -> "✓ Installed  •  v${meta.installedVersionName}  •  ${app.sizeLabel}"
-            meta.state == InstallState.UPDATE_AVAILABLE -> "↑ Update v${app.versionName}  •  ${app.sizeLabel}"
+            meta.state == InstallState.UPDATE_AVAILABLE -> "↑ Update v${app.versionName} available  •  ${app.sizeLabel}"
             else -> "${app.rating} ★  •  ${app.sizeLabel}  •  Free"
         }
         info.addView(TextView(this).apply {
             text = subLine
             textSize = 11.5f
-            setTextColor(if (meta.state == InstallState.INSTALLED || dlPct != null) p.accentBlue else p.textSecondary)
+            setTextColor(
+                if (meta.state == InstallState.INSTALLED || meta.state == InstallState.UPDATE_AVAILABLE || dlPct != null)
+                    p.accentBlue else p.textSecondary
+            )
             setPadding(0, dp(2), 0, 0)
         })
 
@@ -959,19 +1000,83 @@ class MainActivity : AppCompatActivity() {
         return container
     }
 
+    private fun downloadDownsampledBitmap(urlStr: String, targetMaxPx: Int): Bitmap? {
+        bitmapCache[urlStr]?.let { return it }
+        return try {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 9000
+                readTimeout = 12000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "HikmahStore-Android/1.1")
+            }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return null
+            }
+            val bytes = conn.inputStream.use { it.readBytes() }
+            conn.disconnect()
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > targetMaxPx || bounds.outHeight / sample > targetMaxPx) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            if (bmp != null && bitmapCache.size < 24) {
+                bitmapCache[urlStr] = bmp
+            }
+            bmp
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun showFullScreenScreenshot(bmp: Bitmap) {
+        val dlg = AlertDialog.Builder(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen).create()
+        val frame = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            setOnClickListener { dlg.dismiss() }
+        }
+        val iv = ImageView(this).apply {
+            setImageBitmap(bmp)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setOnClickListener { dlg.dismiss() }
+        }
+        val closeBtn = FrameLayout(this).apply {
+            background = StoreTheme.roundedBox(Color.argb(160, 30, 30, 30), dp(20).toFloat())
+            layoutParams = FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.END).apply {
+                setMargins(0, dp(36), dp(16), 0)
+            }
+            setOnClickListener { dlg.dismiss() }
+        }
+        closeBtn.addView(MaterialIconView(this, MaterialIconType.CLOSE, Color.WHITE).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
+        })
+        frame.addView(iv)
+        frame.addView(closeBtn)
+        dlg.setView(frame)
+        dlg.show()
+    }
+
     private fun showAppDetailSheet(app: StoreAppItem) {
         val p = pal()
         val dialog = BottomSheetDialog(this)
         openSheetDialog = dialog
         openSheetAppId = app.id
 
+        val sheetBgColor = if (p.dark) p.surface else Color.WHITE
         val sheetRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = StoreTheme.roundedBox(p.surface, dp(24).toFloat())
-            setPadding(dp(18), dp(10), dp(18), dp(24))
+            background = StoreTheme.topRoundedBox(sheetBgColor, dp(24).toFloat())
+            setPadding(dp(18), dp(10), dp(18), dp(28))
         }
 
-        /* Drag Handle */
         val handle = View(this).apply {
             background = StoreTheme.roundedBox(p.outlineStroke, dp(3).toFloat())
             layoutParams = LinearLayout.LayoutParams(dp(42), dp(4)).apply {
@@ -981,25 +1086,25 @@ class MainActivity : AppCompatActivity() {
         }
         sheetRoot.addView(handle)
 
-        /* Top bar with GitHub link & Close ✕ (Exact Play Store 18952.jpg!) */
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
         val btnSrc = TextView(this).apply {
             text = "GitHub"
-            textSize = 12f
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
             setTextColor(p.accentBlue)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
             setOnClickListener { openExternalUrl(REPO_URL) }
         }
-        val btnClose = TextView(this).apply {
-            text = "✕"
-            textSize = 18f
-            setTextColor(p.textPrimary)
-            setPadding(dp(12), dp(4), dp(6), dp(4))
+        val btnClose = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
             setOnClickListener { dialog.dismiss() }
         }
+        btnClose.addView(MaterialIconView(this, MaterialIconType.CLOSE, p.textPrimary).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
+        })
         topRow.addView(btnSrc)
         topRow.addView(btnClose)
         sheetRoot.addView(topRow)
@@ -1007,7 +1112,7 @@ class MainActivity : AppCompatActivity() {
         val scroll = ScrollView(this)
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        /* App Icon + Title + Developer */
+        /* App Header */
         val hdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1037,20 +1142,21 @@ class MainActivity : AppCompatActivity() {
         hdr.addView(hInfo)
         content.addView(hdr)
 
-        /* 3-Column Play Store Metrics Strip */
+        /* 3-Column Metrics */
         val metrics = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(4), 0, dp(16))
         }
+        val verLabel = if (app.versionName.firstOrNull()?.isDigit() == true) "v${app.versionName}" else app.versionName
         metrics.addView(makeMetricCol("${app.rating} ★", "Hikmah Rated"))
         metrics.addView(makeVertDivider())
-        metrics.addView(makeMetricCol("v${app.versionName}", "Version"))
+        metrics.addView(makeMetricCol(verLabel, "Version"))
         metrics.addView(makeVertDivider())
         metrics.addView(makeMetricCol(app.sizeLabel, "Download size"))
         content.addView(metrics)
 
-        /* Download progress container (visible while downloading) */
+        /* Download progress */
         val progBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = if (activeDownloads.containsKey(app.id)) View.VISIBLE else View.GONE
@@ -1073,22 +1179,79 @@ class MainActivity : AppCompatActivity() {
         openSheetProgressBar = progBar
         openSheetProgressLbl = progLbl
 
-        /* Action Buttons Row (Exact Play Store dual pill buttons!) */
+        /* Action Pills */
         val actionBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(18))
+            setPadding(0, 0, 0, dp(16))
         }
         openSheetActionBox = actionBox
         populateSheetActions(app, actionBox, progBox, dialog)
         content.addView(actionBox)
 
-        /* What's new section */
+        /*
+         * AUTO-DISCOVERED GITHUB SCREENSHOTS CAROUSEL:
+         * Hidden (View.GONE) by default! Only appears if screenshots/<folder>/ has real images.
+         */
+        val shotsSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(16))
+        }
+        shotsSection.addView(TextView(this).apply {
+            text = "Preview"
+            textSize = 15.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(p.textPrimary)
+            setPadding(0, 0, 0, dp(8))
+        })
+        val shotsScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val shotsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        shotsScroll.addView(shotsRow)
+        shotsSection.addView(shotsScroll)
+        content.addView(shotsSection)
+
+        /* Background fetch screenshots from GitHub folder */
+        if (app.screenshotsFolder.isNotBlank()) {
+            Thread {
+                val urls = CatalogRepository.fetchAppScreenshots(app.screenshotsFolder)
+                if (urls.isNotEmpty()) {
+                    for (imgUrl in urls.take(10)) {
+                        val bmp = downloadDownsampledBitmap(imgUrl, 900) ?: continue
+                        runOnUiThread {
+                            if (openSheetAppId != app.id || !dialog.isShowing) return@runOnUiThread
+                            shotsSection.visibility = View.VISIBLE
+                            val targetH = dp(210)
+                            val aspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
+                            val targetW = (targetH * aspect).roundToInt().coerceIn(dp(115), dp(300))
+
+                            val iv = ImageView(this@MainActivity).apply {
+                                setImageBitmap(bmp)
+                                scaleType = ImageView.ScaleType.CENTER_CROP
+                                clipToOutline = true
+                                outlineProvider = object : ViewOutlineProvider() {
+                                    override fun getOutline(v: View, outline: Outline) {
+                                        outline.setRoundRect(0, 0, v.width, v.height, dp(14).toFloat())
+                                    }
+                                }
+                                layoutParams = LinearLayout.LayoutParams(targetW, targetH).apply {
+                                    setMargins(0, 0, dp(10), 0)
+                                }
+                                setOnClickListener { showFullScreenScreenshot(bmp) }
+                            }
+                            shotsRow.addView(iv)
+                        }
+                    }
+                }
+            }.start()
+        }
+
+        /* What's new */
         if (app.whatsNew.isNotBlank()) {
             content.addView(TextView(this).apply {
                 text = "What's new •"
                 textSize = 16f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
-                setPadding(0, dp(4), 0, dp(4))
+                setPadding(0, dp(2), 0, dp(4))
             })
             content.addView(TextView(this).apply {
                 text = "Updated ${catalog.updatedAt}"
@@ -1116,7 +1279,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, dp(14))
         })
 
-        /* Available on platforms (Play Store 18952.jpg chips) */
+        /* Platforms */
         content.addView(TextView(this).apply {
             text = "Available on platforms"
             textSize = 15f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
@@ -1127,9 +1290,10 @@ class MainActivity : AppCompatActivity() {
             platRow.addView(TextView(this).apply {
                 text = "✓  $plat"
                 textSize = 12f
+                includeFontPadding = false
                 setTextColor(p.chipActiveText)
                 background = StoreTheme.roundedBox(p.chipActiveBg, dp(10).toFloat())
-                setPadding(dp(12), dp(6), dp(12), dp(6))
+                setPadding(dp(12), dp(7), dp(12), dp(7))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1138,7 +1302,6 @@ class MainActivity : AppCompatActivity() {
         }
         content.addView(platRow)
 
-        /* Package Metadata */
         content.addView(TextView(this).apply {
             text = "Package: ${app.packageName}"
             textSize = 11f; setTextColor(p.textSecondary)
@@ -1183,6 +1346,7 @@ class MainActivity : AppCompatActivity() {
             return TextView(this).apply {
                 text = label
                 textSize = 14f
+                includeFontPadding = false
                 setTypeface(null, Typeface.BOLD)
                 gravity = Gravity.CENTER
                 setTextColor(if (filled) p.primaryBtnText else p.accentBlue)
@@ -1238,19 +1402,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /* ==================== REAL APK DOWNLOAD & INSTALL FLOW ==================== */
+    /* ==================== APK DOWNLOAD & INSTALL ==================== */
 
     private fun startDownloadFlow(app: StoreAppItem) {
         if (!app.isAvailable()) return
         if (!ApkInstaller.canInstallPackages(this)) {
-            AlertDialog.Builder(this)
-                .setTitle("Allow App Installs")
-                .setMessage("Hikmah Store needs permission to install APKs on this phone. Tap 'Settings' and enable 'Allow from this source' for Hikmah Store.")
-                .setPositiveButton("Open Settings") { _, _ ->
-                    ApkInstaller.openInstallPermissionSettings(this)
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+            showThemedDialog(
+                title = "Allow App Installs",
+                message = "Hikmah Store needs permission to install APKs on this phone. Tap 'Open Settings' and enable 'Allow from this source' for Hikmah Store.",
+                positiveText = "Open Settings",
+                onPositive = { ApkInstaller.openInstallPermissionSettings(this) },
+                neutralText = "Cancel",
+                onNeutral = null
+            )
             return
         }
 
@@ -1302,15 +1466,16 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    /* ==================== PROFILE SHEET & ABOUT DIALOG ==================== */
+    /* ==================== PROFILE SHEET & ABOUT ==================== */
 
     private fun showProfileSheet() {
         val p = pal()
         val dlg = BottomSheetDialog(this)
+        val sheetBgColor = if (p.dark) p.surface else Color.WHITE
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = StoreTheme.roundedBox(p.surface, dp(24).toFloat())
-            setPadding(dp(18), dp(14), dp(18), dp(22))
+            background = StoreTheme.topRoundedBox(sheetBgColor, dp(24).toFloat())
+            setPadding(dp(18), dp(14), dp(18), dp(26))
         }
         val hdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1322,22 +1487,26 @@ class MainActivity : AppCompatActivity() {
             textSize = 17f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
-        hdr.addView(TextView(this).apply {
-            text = "✕"; textSize = 18f; setTextColor(p.textPrimary); setPadding(dp(10), 0, dp(4), 0)
+        val closeWrap = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
             setOnClickListener { dlg.dismiss() }
+        }
+        closeWrap.addView(MaterialIconView(this, MaterialIconType.CLOSE, p.textPrimary).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
         })
+        hdr.addView(closeWrap)
         box.addView(hdr)
 
         box.addView(makeSettingsRow("Manage apps & updates", "View installed apps & updates") {
             dlg.dismiss(); switchTab(2)
         })
         box.addView(makeDivider())
-        box.addView(makeSettingsRow("Hikma Merch & Support", "Stickers, hoodies & notebooks") {
-            dlg.dismiss(); switchTab(3)
-        })
-        box.addView(makeDivider())
         box.addView(makeSettingsRow("Switch Theme", if (darkMode) "Change to Light Mode" else "Change to Dark Mode") {
             dlg.dismiss(); toggleTheme()
+        })
+        box.addView(makeDivider())
+        box.addView(makeSettingsRow("Refresh Catalog", "Fetch latest apps & screenshots from GitHub") {
+            dlg.dismiss(); refreshCatalogAsync(silent = false)
         })
         box.addView(makeDivider())
         box.addView(makeSettingsRow("About Hikmah Store (Android)", "v$STORE_BUILD_VERSION • Cobra Golem Tech") {
@@ -1352,9 +1521,82 @@ class MainActivity : AppCompatActivity() {
         dlg.show()
     }
 
+    private fun showThemedDialog(
+        title: String,
+        message: String,
+        positiveText: String,
+        onPositive: (() -> Unit)? = null,
+        neutralText: String? = null,
+        onNeutral: (() -> Unit)? = null
+    ) {
+        val p = pal()
+        val cardColor = if (p.dark) p.surfaceElevated else Color.WHITE
+        val dlg = AlertDialog.Builder(this).create()
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = StoreTheme.roundedBox(cardColor, dp(22).toFloat(), p.divider, dp(1))
+            setPadding(dp(22), dp(20), dp(22), dp(16))
+        }
+        card.addView(TextView(this).apply {
+            text = title
+            textSize = 18.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(p.textPrimary)
+            setPadding(0, 0, 0, dp(10))
+        })
+        card.addView(TextView(this).apply {
+            text = message
+            textSize = 13.5f
+            setTextColor(p.textSecondary)
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(0, 0, 0, dp(18))
+        })
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        }
+        if (neutralText != null) {
+            btnRow.addView(TextView(this).apply {
+                text = neutralText
+                textSize = 13.5f
+                includeFontPadding = false
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(p.accentBlue)
+                setPadding(dp(14), dp(9), dp(14), dp(9))
+                setOnClickListener {
+                    dlg.dismiss()
+                    onNeutral?.invoke()
+                }
+            })
+        }
+        btnRow.addView(TextView(this).apply {
+            text = positiveText
+            textSize = 13.5f
+            includeFontPadding = false
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(p.primaryBtnText)
+            background = StoreTheme.roundedBox(p.primaryBtnBg, dp(18).toFloat())
+            setPadding(dp(18), dp(9), dp(18), dp(9))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(8), 0, 0, 0) }
+            setOnClickListener {
+                dlg.dismiss()
+                onPositive?.invoke()
+            }
+        })
+        card.addView(btnRow)
+
+        dlg.setView(card)
+        dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dlg.show()
+    }
+
     private fun showAboutDialog() {
         val msg = """
-            Hikmah Store (Android)
             Version: $STORE_BUILD_VERSION (Build $STORE_VERSION_CODE)
             Package: com.cobragolem.hikmahstore.android
 
@@ -1365,12 +1607,14 @@ class MainActivity : AppCompatActivity() {
             Brand: Cobra Golem Tech • Hikma Foundation
         """.trimIndent()
 
-        AlertDialog.Builder(this)
-            .setTitle("Hikmah Store (Android)")
-            .setMessage(msg)
-            .setPositiveButton("OK", null)
-            .setNeutralButton("GitHub Repo") { _, _ -> openExternalUrl(REPO_URL) }
-            .show()
+        showThemedDialog(
+            title = "Hikmah Store (Android)",
+            message = msg,
+            positiveText = "OK",
+            onPositive = null,
+            neutralText = "GitHub Repo",
+            onNeutral = { openExternalUrl(REPO_URL) }
+        )
     }
 
     /* ==================== SMALL UI HELPERS ==================== */
@@ -1380,12 +1624,13 @@ class MainActivity : AppCompatActivity() {
         return TextView(this).apply {
             text = label
             textSize = 12.5f
+            includeFontPadding = false
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(if (filled) p.primaryBtnText else p.accentBlue)
             background = if (filled) StoreTheme.roundedBox(p.primaryBtnBg, dp(18).toFloat())
                          else StoreTheme.roundedBox(Color.TRANSPARENT, dp(18).toFloat(), p.outlineStroke, dp(1))
-            setPadding(dp(16), dp(7), dp(16), dp(7))
+            setPadding(dp(16), dp(8), dp(16), dp(8))
             minWidth = dp(76)
             setOnClickListener { onClick() }
         }
@@ -1422,8 +1667,8 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(2), 0, 0)
         })
         row.addView(col)
-        row.addView(TextView(this).apply {
-            text = "›"; textSize = 18f; setTextColor(p.textSecondary)
+        row.addView(MaterialIconView(this, MaterialIconType.CHEVRON_RIGHT, p.textSecondary).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
         })
         return row
     }
@@ -1432,13 +1677,33 @@ class MainActivity : AppCompatActivity() {
         val p = pal()
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             addView(TextView(this@MainActivity).apply {
-                text = top; textSize = 14f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
+                text = top
+                textSize = 14f
+                gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(p.textPrimary)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { gravity = Gravity.CENTER_HORIZONTAL }
             })
             addView(TextView(this@MainActivity).apply {
-                text = bottom; textSize = 11f; setTextColor(p.textSecondary)
+                text = bottom
+                textSize = 11f
+                gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
+                setTextColor(p.textSecondary)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setMargins(0, dp(2), 0, 0)
+                }
             })
         }
     }
