@@ -1,4 +1,16 @@
 {
-  "normal": [],
-  "fajr": []
+  "normal": [
+    {
+      "name": "\u200bdefault-azan.mp3",
+      "path": "normal-azan/\u200bdefault-azan.mp3",
+      "size": 3592669
+    }
+  ],
+  "fajr": [
+    {
+      "name": "\u200bdefault-fajr-azan.mp3",
+      "path": "fajr-azan/\u200bdefault-fajr-azan.mp3",
+      "size": 4059755
+    }
+  ]
 }

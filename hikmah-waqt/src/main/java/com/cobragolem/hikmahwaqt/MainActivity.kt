@@ -53,7 +53,7 @@ import kotlin.math.sqrt
 class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private companion object {
-        const val APP_VERSION = "1.3.0"
+        const val APP_VERSION = "1.3.1"
         const val REPO_URL = "https://github.com/cobragolem-tech/hikmahstore-android"
         const val WEB_URL = "https://cobragolem.in"
     }
@@ -2761,10 +2761,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
             }
 
-            val normName = if (prefs.selectedNormalAzan == AzanManager.DEFAULT_ID) "Default Azan (Offline Built-in)"
-                           else prefs.selectedNormalAzan.substringBeforeLast(".").replace("-", " ").replace("_", " ")
-            val fajrName = if (prefs.selectedFajrAzan == AzanManager.DEFAULT_ID) "Default Fajr Azan (Offline Built-in)"
-                           else prefs.selectedFajrAzan.substringBeforeLast(".").replace("-", " ").replace("_", " ")
+            val normName = AzanManager.formatSelectedLabel(prefs.selectedNormalAzan, isFajr = false)
+            val fajrName = AzanManager.formatSelectedLabel(prefs.selectedFajrAzan, isFajr = true)
 
             grp.addView(makeSettingsRow("Azan (Zuhr, Asr, Maghrib, Isha)", "Selected: $normName") {
                 pushOverlay("azan_normal", "Azan Sound")
@@ -2906,10 +2904,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
                 }
                 cachedList.forEachIndexed { idx, item ->
-                    val downloaded = AzanManager.isDownloaded(this, item.fileName)
-                    val isDlNow = downloadingAzans.contains(item.fileName)
-                    val isSel = downloaded && (selectedId == item.fileName)
-                    val isPlay = AzanManager.isPreviewing(item.fileName)
+                    val downloaded = AzanManager.isDownloaded(this, item.storageKey)
+                    val isDlNow = downloadingAzans.contains(item.storageKey)
+                    val isSel = downloaded && (selectedId == item.storageKey)
+                    val isPlay = AzanManager.isPreviewing(item.storageKey)
 
                     val row = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -2917,8 +2915,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         setPadding(dp(12), dp(12), dp(10), dp(12))
                         setOnClickListener {
                             if (downloaded) {
-                                if (forFajr) prefs.selectedFajrAzan = item.fileName
-                                else prefs.selectedNormalAzan = item.fileName
+                                if (forFajr) prefs.selectedFajrAzan = item.storageKey
+                                else prefs.selectedNormalAzan = item.storageKey
                                 rebuildOpenOverlaysForTheme()
                             } else if (!isDlNow) {
                                 Toast.makeText(this@MainActivity, "Tap Download first to use offline", Toast.LENGTH_SHORT).show()
@@ -2928,7 +2926,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
                     if (downloaded) {
                         row.addView(makeActionPill(if (isPlay) "❚❚" else "▶", filled = isPlay) {
-                            AzanManager.togglePreview(this, item.fileName, forFajr) {
+                            AzanManager.togglePreview(this, item.storageKey, forFajr) {
                                 runOnUiThread { rebuildOpenOverlaysForTheme() }
                             }
                         })
@@ -2964,7 +2962,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         val delBtn = FrameLayout(this).apply {
                             layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
                             setOnClickListener {
-                                AzanManager.deleteDownloaded(this@MainActivity, item.fileName, forFajr)
+                                AzanManager.deleteDownloaded(this@MainActivity, item.storageKey, forFajr)
                                 Toast.makeText(this@MainActivity, "Deleted from phone", Toast.LENGTH_SHORT).show()
                                 rebuildOpenOverlaysForTheme()
                             }
@@ -2976,12 +2974,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     } else {
                         row.addView(makeActionPill(if (isDlNow) "..." else "Download", filled = !isDlNow) {
                             if (isDlNow) return@makeActionPill
-                            downloadingAzans.add(item.fileName)
+                            downloadingAzans.add(item.storageKey)
                             rebuildOpenOverlaysForTheme()
                             Thread {
                                 val ok = AzanManager.downloadAzan(this, item)
                                 runOnUiThread {
-                                    downloadingAzans.remove(item.fileName)
+                                    downloadingAzans.remove(item.storageKey)
                                     Toast.makeText(
                                         this,
                                         if (ok) "Downloaded '${item.displayName}'" else "Download failed",

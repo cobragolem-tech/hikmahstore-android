@@ -17,8 +17,9 @@ import java.net.URLEncoder
 import java.util.Locale
 
 data class RemoteAzanItem(
-    val fileName: String,
-    val displayName: String,
+    val storageKey: String,   // e.g. "normal__makkah-azan.mp3"
+    val fileName: String,     // e.g. "makkah-azan.mp3"
+    val displayName: String,  // e.g. "Makkah Azan"
     val downloadUrl: String,
     val sizeBytes: Long,
     val isFajr: Boolean
@@ -36,11 +37,11 @@ data class RemoteAzanItem(
 object AzanManager {
     private const val REPO_OWNER = "cobragolem-tech"
     private const val REPO_NAME = "hikmahstore-android"
-    private const val AZAN_FOLDER = "hikmah-waqt/azan-sound"
+    private const val AZAN_ROOT = "hikmah-waqt/azan-sound"
+    private const val NORMAL_SUB = "normal-azan"
+    private const val FAJR_SUB = "fajr-azan"
     private const val INDEX_URL =
-        "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/$AZAN_FOLDER/index.json"
-    private const val CONTENTS_API =
-        "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/contents/$AZAN_FOLDER?ref=main"
+        "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/$AZAN_ROOT/index.json"
 
     const val DEFAULT_ID = "default"
 
@@ -53,33 +54,39 @@ object AzanManager {
         return dir
     }
 
-    fun getLocalFile(context: Context, fileName: String): File = File(getAzanDir(context), fileName)
+    fun getLocalFile(context: Context, storageKey: String): File = File(getAzanDir(context), storageKey)
 
-    fun isDownloaded(context: Context, fileName: String): Boolean {
-        val f = getLocalFile(context, fileName)
+    fun isDownloaded(context: Context, storageKey: String): Boolean {
+        val f = getLocalFile(context, storageKey)
         return f.exists() && f.length() > 1024L
     }
 
-    fun deleteDownloaded(context: Context, fileName: String, isFajr: Boolean) {
-        val f = getLocalFile(context, fileName)
+    fun deleteDownloaded(context: Context, storageKey: String, isFajr: Boolean) {
+        val f = getLocalFile(context, storageKey)
         if (f.exists()) f.delete()
         val prefs = WaqtPrefs(context)
-        if (isFajr && prefs.selectedFajrAzan == fileName) {
+        if (isFajr && prefs.selectedFajrAzan == storageKey) {
             prefs.selectedFajrAzan = DEFAULT_ID
-        } else if (!isFajr && prefs.selectedNormalAzan == fileName) {
+        } else if (!isFajr && prefs.selectedNormalAzan == storageKey) {
             prefs.selectedNormalAzan = DEFAULT_ID
         }
-        if (previewPlayingId == fileName) stopPreview()
+        if (previewPlayingId == storageKey) stopPreview()
     }
 
-    /* Check if bundled default MP3 exists in res/raw/ (merged automatically at GitHub build time!) */
+    fun formatSelectedLabel(selectedId: String, isFajr: Boolean): String {
+        if (selectedId == DEFAULT_ID) {
+            return if (isFajr) "Default Fajr Azan (Offline Built-in)" else "Default Azan (Offline Built-in)"
+        }
+        val clean = selectedId.removePrefix("normal__").removePrefix("fajr__")
+        return prettifyName(clean)
+    }
+
+    /* Check if bundled default MP3 exists in res/raw/ (hardcoded & auto-bundled at build time!) */
     fun getBundledDefaultRawId(context: Context, isFajr: Boolean): Int {
         val preferred = if (isFajr) "default_fajr_azan" else "default_azan"
         val resId = context.resources.getIdentifier(preferred, "raw", context.packageName)
         if (resId != 0) return resId
-        /* Fallback to normal default_azan if fajr default wasn't uploaded yet */
-        val fallback = context.resources.getIdentifier("default_azan", "raw", context.packageName)
-        return fallback
+        return context.resources.getIdentifier("default_azan", "raw", context.packageName)
     }
 
     fun resolveAudioSource(context: Context, isFajr: Boolean): Pair<File?, Int> {
@@ -90,7 +97,6 @@ object AzanManager {
             if (f.exists() && f.length() > 1024L) {
                 return Pair(f, 0)
             } else {
-                /* File was deleted -> revert cleanly to default */
                 if (isFajr) prefs.selectedFajrAzan = DEFAULT_ID else prefs.selectedNormalAzan = DEFAULT_ID
             }
         }
@@ -182,6 +188,11 @@ object AzanManager {
         return low == "default-azan.mp3" || low == "default-fajr-azan.mp3"
     }
 
+    private fun encodePathSegments(relPath: String): String {
+        return relPath.split("/").filter { it.isNotBlank() }
+            .joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+    }
+
     private fun httpGet(urlStr: String): String? {
         return try {
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -189,7 +200,7 @@ object AzanManager {
                 readTimeout = 10000
                 instanceFollowRedirects = true
                 useCaches = false
-                setRequestProperty("User-Agent", "HikmahWaqt-Android/1.3")
+                setRequestProperty("User-Agent", "HikmahWaqt-Android/1.3.1")
             }
             if (conn.responseCode in 200..299) {
                 val raw = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
@@ -204,12 +215,37 @@ object AzanManager {
         }
     }
 
-    /* Fetches all extra downloadable Azans from GitHub hikmah-waqt/azan-sound/ */
+    /*
+     * Fetches extra downloadable Azans from GitHub:
+     *  - Normal Azan: hikmah-waqt/azan-sound/normal-azan/ (and root non-fajr files)
+     *  - Fajr Azan  : hikmah-waqt/azan-sound/fajr-azan/   (and root *fajr* files)
+     * Excludes default-azan.mp3 & default-fajr-azan.mp3 since they are hardcoded offline inside APK!
+     */
     fun fetchRemoteAzans(forFajr: Boolean): List<RemoteAzanItem> {
         val list = ArrayList<RemoteAzanItem>()
         val seen = HashSet<String>()
+        val prefix = if (forFajr) "fajr__" else "normal__"
+        val subFolder = if (forFajr) FAJR_SUB else NORMAL_SUB
 
-        /* 1. Try zero-rate-limit index.json first */
+        val addEntry: (String, String, Long) -> Unit = { fname, dlUrl, sz ->
+            if (isAudioFile(fname) && !isDefaultBuiltInFile(fname) && dlUrl.isNotBlank()) {
+                val key = prefix + fname
+                if (seen.add(key)) {
+                    list.add(
+                        RemoteAzanItem(
+                            storageKey = key,
+                            fileName = fname,
+                            displayName = prettifyName(fname),
+                            downloadUrl = dlUrl,
+                            sizeBytes = sz,
+                            isFajr = forFajr
+                        )
+                    )
+                }
+            }
+        }
+
+        /* 1. Primary: fast zero-rate-limit index.json */
         val idxRaw = httpGet("$INDEX_URL?t=${System.currentTimeMillis()}")
         if (!idxRaw.isNullOrBlank()) {
             try {
@@ -217,62 +253,58 @@ object AzanManager {
                 if (trim.startsWith("{")) {
                     val obj = JSONObject(trim)
                     val arr = obj.optJSONArray(if (forFajr) "fajr" else "normal")
-                        ?: obj.optJSONArray("files")
                     if (arr != null) {
                         for (i in 0 until arr.length()) {
                             val item = arr.get(i)
                             val fname: String
+                            val relPath: String
                             val sz: Long
                             if (item is JSONObject) {
                                 fname = item.optString("name", "")
+                                relPath = item.optString("path", "$subFolder/$fname")
                                 sz = item.optLong("size", 0L)
                             } else {
-                                fname = item.toString()
+                                val s = item.toString()
+                                fname = s.substringAfterLast("/")
+                                relPath = if (s.contains("/")) s else "$subFolder/$s"
                                 sz = 0L
                             }
-                            if (!isAudioFile(fname) || isDefaultBuiltInFile(fname)) continue
-                            val itemIsFajr = fname.lowercase(Locale.US).contains("fajr")
-                            if (itemIsFajr != forFajr) continue
-                            if (!seen.add(fname)) continue
-                            val enc = URLEncoder.encode(fname, "UTF-8").replace("+", "%20")
-                            val dl = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/$AZAN_FOLDER/$enc"
-                            list.add(RemoteAzanItem(fname, prettifyName(fname), dl, sz, itemIsFajr))
+                            val dl = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/$AZAN_ROOT/${encodePathSegments(relPath)}"
+                            addEntry(fname, dl, sz)
                         }
-                    }
-                } else if (trim.startsWith("[")) {
-                    val arr = JSONArray(trim)
-                    for (i in 0 until arr.length()) {
-                        val fname = arr.optString(i, "")
-                        if (!isAudioFile(fname) || isDefaultBuiltInFile(fname)) continue
-                        val itemIsFajr = fname.lowercase(Locale.US).contains("fajr")
-                        if (itemIsFajr != forFajr) continue
-                        if (!seen.add(fname)) continue
-                        val enc = URLEncoder.encode(fname, "UTF-8").replace("+", "%20")
-                        val dl = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/$AZAN_FOLDER/$enc"
-                        list.add(RemoteAzanItem(fname, prettifyName(fname), dl, 0L, itemIsFajr))
                     }
                 }
             } catch (_: Exception) {}
         }
 
-        /* 2. Fallback: live GitHub Contents API (auto-discovers any .mp3 immediately!) */
+        /* 2. Live GitHub Contents API for dedicated subfolder (`normal-azan` or `fajr-azan`) + root fallback */
         if (list.isEmpty()) {
-            val apiRaw = httpGet(CONTENTS_API)
-            if (!apiRaw.isNullOrBlank()) {
+            val apiSubUrl = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/contents/$AZAN_ROOT/$subFolder?ref=main"
+            val subRaw = httpGet(apiSubUrl)
+            if (!subRaw.isNullOrBlank()) {
                 try {
-                    val arr = JSONArray(apiRaw)
+                    val arr = JSONArray(subRaw)
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        if (o.optString("type") != "file") continue
+                        addEntry(o.optString("name", ""), o.optString("download_url", ""), o.optLong("size", 0L))
+                    }
+                } catch (_: Exception) {}
+            }
+
+            /* Also scan root `hikmah-waqt/azan-sound/` in case any mp3 was uploaded directly to root */
+            val apiRootUrl = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/contents/$AZAN_ROOT?ref=main"
+            val rootRaw = httpGet(apiRootUrl)
+            if (!rootRaw.isNullOrBlank()) {
+                try {
+                    val arr = JSONArray(rootRaw)
                     for (i in 0 until arr.length()) {
                         val o = arr.getJSONObject(i)
                         if (o.optString("type") != "file") continue
                         val fname = o.optString("name", "")
-                        if (!isAudioFile(fname) || isDefaultBuiltInFile(fname)) continue
-                        val itemIsFajr = fname.lowercase(Locale.US).contains("fajr")
-                        if (itemIsFajr != forFajr) continue
-                        if (!seen.add(fname)) continue
-                        val dl = o.optString("download_url", "")
-                        val sz = o.optLong("size", 0L)
-                        if (dl.isNotBlank()) {
-                            list.add(RemoteAzanItem(fname, prettifyName(fname), dl, sz, itemIsFajr))
+                        val nameIsFajr = fname.lowercase(Locale.US).contains("fajr")
+                        if (nameIsFajr == forFajr) {
+                            addEntry(fname, o.optString("download_url", ""), o.optLong("size", 0L))
                         }
                     }
                 } catch (_: Exception) {}
@@ -287,13 +319,13 @@ object AzanManager {
                 connectTimeout = 12000
                 readTimeout = 25000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "HikmahWaqt-Android/1.3")
+                setRequestProperty("User-Agent", "HikmahWaqt-Android/1.3.1")
             }
             if (conn.responseCode !in 200..299) {
                 conn.disconnect()
                 return false
             }
-            val tmp = File(getAzanDir(context), "${item.fileName}.tmp")
+            val tmp = File(getAzanDir(context), "${item.storageKey}.tmp")
             conn.inputStream.use { inp ->
                 FileOutputStream(tmp).use { out ->
                     inp.copyTo(out)
@@ -304,7 +336,7 @@ object AzanManager {
                 tmp.delete()
                 return false
             }
-            val dest = getLocalFile(context, item.fileName)
+            val dest = getLocalFile(context, item.storageKey)
             if (dest.exists()) dest.delete()
             tmp.renameTo(dest)
             true

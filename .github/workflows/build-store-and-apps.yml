@@ -22,15 +22,23 @@ jobs:
       - name: Bundle Default Offline Azans into Hikmah Waqt res/raw
         run: |
           mkdir -p hikmah-waqt/src/main/res/raw
-          if [ -f "hikmah-waqt/azan-sound/default-azan.mp3" ]; then
+          if [ -f "hikmah-waqt/azan-sound/normal-azan/default-azan.mp3" ]; then
+            cp -f "hikmah-waqt/azan-sound/normal-azan/default-azan.mp3" "hikmah-waqt/src/main/res/raw/default_azan.mp3"
+            echo "[OK] Bundled normal-azan/default-azan.mp3 -> res/raw/default_azan.mp3"
+          elif [ -f "hikmah-waqt/azan-sound/default-azan.mp3" ]; then
             cp -f "hikmah-waqt/azan-sound/default-azan.mp3" "hikmah-waqt/src/main/res/raw/default_azan.mp3"
-            echo "[OK] Bundled default-azan.mp3 into res/raw/default_azan.mp3"
+            echo "[OK] Bundled default-azan.mp3 -> res/raw/default_azan.mp3"
           fi
-          if [ -f "hikmah-waqt/azan-sound/default-fajr-azan.mp3" ]; then
+
+          if [ -f "hikmah-waqt/azan-sound/fajr-azan/default-fajr-azan.mp3" ]; then
+            cp -f "hikmah-waqt/azan-sound/fajr-azan/default-fajr-azan.mp3" "hikmah-waqt/src/main/res/raw/default_fajr_azan.mp3"
+            echo "[OK] Bundled fajr-azan/default-fajr-azan.mp3 -> res/raw/default_fajr_azan.mp3"
+          elif [ -f "hikmah-waqt/azan-sound/default-fajr-azan.mp3" ]; then
             cp -f "hikmah-waqt/azan-sound/default-fajr-azan.mp3" "hikmah-waqt/src/main/res/raw/default_fajr_azan.mp3"
-            echo "[OK] Bundled default-fajr-azan.mp3 into res/raw/default_fajr_azan.mp3"
+            echo "[OK] Bundled default-fajr-azan.mp3 -> res/raw/default_fajr_azan.mp3"
           fi
-          ls -lh hikmah-waqt/src/main/res/raw/ || true
+
+          ls -lh hikmah-waqt/src/main/res/raw/
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -80,20 +88,17 @@ jobs:
           name: hikmah-ecosystem-signed-apks
           path: dist/*.apk
 
-      - name: Publish to GitHub Release (v1.7.0)
+      - name: Publish to GitHub Release (v1.7.1)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.7.0
-          name: Hikmah Waqt v1.3.0 Complete Azan & Maghrib Hijri Release (v1.7.0)
+          tag_name: v1.7.1
+          name: Hikmah Waqt v1.3.1 Offline Bundled Azans & Folder Fetch Fix (v1.7.1)
           body: |
-            ### Hikmah Ecosystem Release v1.7.0 (Permanently Signed)
-            - **Hikmah Waqt v1.3.0** (`hikmah-waqt.apk`):
-              - Hijri Date & Arabic/Urdu Day auto-advance right after Maghrib
-              - Full-Screen Azan Alarm Popup (Assalamu Alaikum, Rakaat list, 15-min DND, Tap/Swipe Dismiss, Volume key control)
-              - Azan Theme Settings (Master ON/OFF, Offline Bundled Default Azans + GitHub Fetchable Azans)
-              - Hero Durood Sharif + Auto-Sizing 1-Line Top Bar
-              - Smart Qibla Accuracy (Green High ✓ / Orange Medium ✕ / Red Low ✕ + Vector Figure-8 Calibration Diagram)
-            - **Hikmah Store v1.3.0** & **Paint v1.0.1** included
+            ### Hikmah Ecosystem Release v1.7.1 (Permanently Signed)
+            - **Hikmah Waqt v1.3.1** (`hikmah-waqt.apk`):
+              - Hardcoded & bundled `default-azan.mp3` and `default-fajr-azan.mp3` offline inside APK (`res/raw`)
+              - Fixed GitHub Azan fetcher & `index.json` bot for `normal-azan/` and `fajr-azan/` folders
+              - Auto-audible Alarm stream volume check on Full-Screen Azan Alarm
           files: |
             dist/hikmahstore-android.apk
             dist/hikmah-paint.apk

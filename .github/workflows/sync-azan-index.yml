@@ -23,22 +23,35 @@ jobs:
           python3 - << 'PYEOF'
           import os, json
           base = "hikmah-waqt/azan-sound"
-          os.makedirs(base, exist_ok=True)
+          os.makedirs(os.path.join(base, "normal-azan"), exist_ok=True)
+          os.makedirs(os.path.join(base, "fajr-azan"), exist_ok=True)
           exts = (".mp3", ".ogg", ".m4a", ".wav")
           normal, fajr = [], []
-          for f in sorted(os.listdir(base)):
-              fl = f.lower()
-              if not fl.endswith(exts): continue
-              if fl in ("default-azan.mp3", "default-fajr-azan.mp3"): continue
-              sz = os.path.getsize(os.path.join(base, f))
-              entry = {"name": f, "size": sz}
-              if "fajr" in fl:
-                  fajr.append(entry)
-              else:
-                  normal.append(entry)
+
+          def scan_folder(sub, target_list):
+              folder = os.path.join(base, sub) if sub else base
+              if not os.path.isdir(folder): return
+              for f in sorted(os.listdir(folder)):
+                  full = os.path.join(folder, f)
+                  if not os.path.isfile(full): continue
+                  fl = f.lower()
+                  if not fl.endswith(exts): continue
+                  if fl in ("default-azan.mp3", "default-fajr-azan.mp3"): continue
+                  rel = f"{sub}/{f}" if sub else f
+                  sz = os.path.getsize(full)
+                  if target_list is None:
+                      (fajr if "fajr" in fl else normal).append({"name": f, "path": rel, "size": sz})
+                  else:
+                      target_list.append({"name": f, "path": rel, "size": sz})
+
+          scan_folder("normal-azan", normal)
+          scan_folder("fajr-azan", fajr)
+          scan_folder("", None)
+
+          out = {"normal": normal, "fajr": fajr}
           with open(os.path.join(base, "index.json"), "w") as fp:
-              json.dump({"normal": normal, "fajr": fajr}, fp, indent=2)
-          print("Generated azan-sound/index.json:", {"normal": normal, "fajr": fajr})
+              json.dump(out, fp, indent=2)
+          print("Generated azan-sound/index.json:", out)
           PYEOF
 
       - name: Commit updated index.json if changed

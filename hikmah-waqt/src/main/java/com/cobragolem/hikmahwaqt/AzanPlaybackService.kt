@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Build
@@ -112,6 +113,15 @@ class AzanPlaybackService : Service() {
     private fun startAudio(isFajr: Boolean) {
         releasePlayer()
         try {
+            /* If Alarm volume is at 0 on a fresh phone, lift it to 60% so Azan is clearly audible */
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (am != null) {
+                val cur = am.getStreamVolume(AudioManager.STREAM_ALARM)
+                val maxV = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+                if (cur <= 0 && maxV > 0) {
+                    am.setStreamVolume(AudioManager.STREAM_ALARM, (maxV * 0.6f).toInt().coerceAtLeast(1), 0)
+                }
+            }
             val (customFile, rawId) = AzanManager.resolveAudioSource(this, isFajr)
             val mp = MediaPlayer().apply {
                 setAudioAttributes(
