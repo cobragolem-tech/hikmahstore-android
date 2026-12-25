@@ -22,6 +22,8 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.*
+import android.view.animation.DecelerateInterpolator
+import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -45,8 +47,8 @@ class MainActivity : AppCompatActivity() {
         const val KEY_RECENT = "recent_searches"
         const val REPO_URL = "https://github.com/cobragolem-tech/hikmahstore-android"
         const val WEB_URL = "https://cobragolem.in"
-        const val STORE_BUILD_VERSION = "1.2.0"
-        const val STORE_VERSION_CODE = 3
+        const val STORE_BUILD_VERSION = "1.2.1"
+        const val STORE_VERSION_CODE = 4
     }
 
     private var darkMode = true
@@ -67,10 +69,15 @@ class MainActivity : AppCompatActivity() {
     private var openSheetProgressLbl: TextView? = null
     private var openSheetActionBox: LinearLayout? = null
 
+    private lateinit var outerStack: FrameLayout
+    private lateinit var mainShellLayout: LinearLayout
     private lateinit var rootLayout: LinearLayout
     private lateinit var topBar: LinearLayout
     private lateinit var contentContainer: FrameLayout
     private lateinit var bottomNav: LinearLayout
+    private val overlayViews = mutableListOf<View>()
+    private val overlayDimViews = mutableListOf<View>()
+    private var backCallback: OnBackPressedCallback? = null
 
     private fun pal(): StorePalette = if (darkMode) StoreTheme.DARK else StoreTheme.LIGHT
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
@@ -81,29 +88,57 @@ class MainActivity : AppCompatActivity() {
         darkMode = prefs.getInt(KEY_THEME, 0) == 0
         catalog = CatalogRepository.loadCachedOrEmpty(this)
 
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+        val cb = object : OnBackPressedCallback(false) {
+            override fun handleOnBackStarted(backEvent: BackEventCompat) {
+                /* Prepare top overlay for interactive iOS-style slide-back */
+                val top = overlayViews.lastOrNull() ?: return
+                top.animate().cancel()
+            }
+
+            override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+                val top = overlayViews.lastOrNull() ?: return
+                val dim = overlayDimViews.lastOrNull()
+                val under = if (overlayViews.size >= 2) overlayViews[overlayViews.size - 2] else mainShellLayout
+                val w = outerStack.width.coerceAtLeast(1).toFloat()
+                val prog = backEvent.progress.coerceIn(0f, 1f)
+
+                /* Smooth real-time edge swipe: top slides right, underlying screen glides from -18% -> 0% */
+                top.translationX = w * prog * 0.88f
+                val sc = 1f - (prog * 0.03f)
+                top.scaleX = sc
+                top.scaleY = sc
+                under.translationX = -w * 0.18f * (1f - prog)
+                dim?.alpha = 0.45f * (1f - prog)
+            }
+
+            override fun handleOnBackCancelled() {
+                val top = overlayViews.lastOrNull() ?: return
+                val dim = overlayDimViews.lastOrNull()
+                val under = if (overlayViews.size >= 2) overlayViews[overlayViews.size - 2] else mainShellLayout
+                val w = outerStack.width.coerceAtLeast(1).toFloat()
+
+                top.animate()
+                    .translationX(0f).scaleX(1f).scaleY(1f)
+                    .setDuration(180L).setInterpolator(DecelerateInterpolator()).start()
+                under.animate()
+                    .translationX(-w * 0.18f)
+                    .setDuration(180L).setInterpolator(DecelerateInterpolator()).start()
+                dim?.animate()?.alpha(0.45f)?.setDuration(180L)?.start()
+            }
+
             override fun handleOnBackPressed() {
                 when {
-                    settingsPage == 2 -> {
-                        settingsPage = 1
-                        rebuildChrome()
-                        renderCurrentScreen()
-                    }
-                    settingsPage == 1 -> {
-                        settingsPage = 0
-                        rebuildChrome()
-                        renderCurrentScreen()
-                    }
-                    activeTab != 0 -> {
-                        switchTab(0)
-                    }
+                    overlayViews.isNotEmpty() -> popOverlayAnimated()
+                    activeTab != 0 -> switchTab(0)
                     else -> {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
                     }
                 }
             }
-        })
+        }
+        backCallback = cb
+        onBackPressedDispatcher.addCallback(this, cb)
 
         buildShell()
         renderCurrentScreen()
@@ -145,13 +180,21 @@ class MainActivity : AppCompatActivity() {
     /* ==================== MAIN SHELL ==================== */
 
     private fun buildShell() {
-        rootLayout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        outerStack = FrameLayout(this).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
+
+        mainShellLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        rootLayout = mainShellLayout
 
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -169,12 +212,143 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(6), dp(8), dp(6), dp(8))
         }
 
-        rootLayout.addView(topBar)
-        rootLayout.addView(contentContainer)
-        rootLayout.addView(bottomNav)
-        setContentView(rootLayout)
+        mainShellLayout.addView(topBar)
+        mainShellLayout.addView(contentContainer)
+        mainShellLayout.addView(bottomNav)
+        outerStack.addView(mainShellLayout)
+        setContentView(outerStack)
 
         rebuildChrome()
+    }
+
+    private fun syncBackCallbackEnabled() {
+        backCallback?.isEnabled = (overlayViews.isNotEmpty() || activeTab != 0)
+    }
+
+    private fun buildOverlayPageContainer(title: String, bodyView: View): LinearLayout {
+        val p = pal()
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(p.bg)
+            elevation = dp(12).toFloat()
+            isClickable = true
+            isFocusable = true
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        val hdr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(p.bg)
+            setPadding(dp(10), dp(10), dp(14), dp(10))
+        }
+        val backBtn = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { setMargins(0, 0, dp(8), 0) }
+            setOnClickListener { popOverlayAnimated() }
+        }
+        backBtn.addView(MaterialIconView(this, MaterialIconType.ARROW_BACK, p.textPrimary).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+        })
+        hdr.addView(backBtn)
+        hdr.addView(TextView(this).apply {
+            text = title
+            textSize = 19f
+            includeFontPadding = false
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(p.textPrimary)
+        })
+        page.addView(hdr)
+        page.addView(makeDivider())
+        bodyView.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        page.addView(bodyView)
+        return page
+    }
+
+    private fun pushOverlayPage(pageLevel: Int, title: String, bodyView: View) {
+        val under = overlayViews.lastOrNull() ?: mainShellLayout
+        val dim = View(this).apply {
+            setBackgroundColor(Color.BLACK)
+            alpha = 0f
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        val page = buildOverlayPageContainer(title, bodyView)
+        val w = outerStack.width.takeIf { it > 0 }?.toFloat() ?: resources.displayMetrics.widthPixels.toFloat()
+
+        page.translationX = w
+        outerStack.addView(dim)
+        outerStack.addView(page)
+        overlayDimViews.add(dim)
+        overlayViews.add(page)
+        settingsPage = pageLevel
+        applySystemBars()
+        syncBackCallbackEnabled()
+
+        val interp = DecelerateInterpolator(1.6f)
+        page.animate().translationX(0f).setDuration(240L).setInterpolator(interp).start()
+        under.animate().translationX(-w * 0.18f).setDuration(240L).setInterpolator(interp).start()
+        dim.animate().alpha(0.45f).setDuration(240L).start()
+    }
+
+    private fun popOverlayAnimated() {
+        val top = overlayViews.lastOrNull() ?: return
+        val dim = overlayDimViews.lastOrNull()
+        val under = if (overlayViews.size >= 2) overlayViews[overlayViews.size - 2] else mainShellLayout
+        val w = outerStack.width.takeIf { it > 0 }?.toFloat() ?: resources.displayMetrics.widthPixels.toFloat()
+
+        overlayViews.removeAt(overlayViews.lastIndex)
+        if (overlayDimViews.isNotEmpty()) overlayDimViews.removeAt(overlayDimViews.lastIndex)
+        settingsPage = overlayViews.size
+        syncBackCallbackEnabled()
+
+        val interp = DecelerateInterpolator(1.5f)
+        under.animate().translationX(0f).setDuration(210L).setInterpolator(interp).start()
+        dim?.animate()?.alpha(0f)?.setDuration(210L)?.withEndAction {
+            outerStack.removeView(dim)
+        }?.start()
+        top.animate().translationX(w).scaleX(1f).scaleY(1f).setDuration(210L).setInterpolator(interp).withEndAction {
+            outerStack.removeView(top)
+            applySystemBars()
+            if (settingsPage == 0) {
+                rebuildChrome()
+            }
+        }.start()
+    }
+
+    private fun rebuildOpenOverlaysForTheme() {
+        val count = overlayViews.size
+        if (count == 0) return
+        val w = outerStack.width.takeIf { it > 0 }?.toFloat() ?: resources.displayMetrics.widthPixels.toFloat()
+        for (v in overlayViews) outerStack.removeView(v)
+        for (d in overlayDimViews) outerStack.removeView(d)
+        overlayViews.clear()
+        overlayDimViews.clear()
+
+        mainShellLayout.translationX = -w * 0.18f
+        if (count >= 1) {
+            val d1 = View(this).apply {
+                setBackgroundColor(Color.BLACK); alpha = 0.45f
+                layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            }
+            val p1 = buildOverlayPageContainer("Settings", buildSettingsScreen())
+            if (count >= 2) p1.translationX = -w * 0.18f
+            outerStack.addView(d1); outerStack.addView(p1)
+            overlayDimViews.add(d1); overlayViews.add(p1)
+        }
+        if (count >= 2) {
+            val d2 = View(this).apply {
+                setBackgroundColor(Color.BLACK); alpha = 0.45f
+                layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            }
+            val p2 = buildOverlayPageContainer("Appearance", buildAppearanceScreen())
+            outerStack.addView(d2); outerStack.addView(p2)
+            overlayDimViews.add(d2); overlayViews.add(p2)
+        }
+        syncBackCallbackEnabled()
     }
 
     private fun applySystemBars() {
@@ -243,33 +417,7 @@ class MainActivity : AppCompatActivity() {
         bottomNav.setBackgroundColor(p.navBg)
         topBar.removeAllViews()
 
-        /* Dedicated Settings / Appearance Header */
-        if (settingsPage > 0) {
-            topBar.visibility = View.VISIBLE
-            bottomNav.visibility = View.GONE
-
-            val backBtn = FrameLayout(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { setMargins(0, 0, dp(10), 0) }
-                setOnClickListener {
-                    settingsPage = if (settingsPage == 2) 1 else 0
-                    rebuildChrome()
-                    renderCurrentScreen()
-                }
-            }
-            backBtn.addView(MaterialIconView(this, MaterialIconType.ARROW_BACK, p.textPrimary).apply {
-                layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
-            })
-            val titleTv = TextView(this).apply {
-                text = if (settingsPage == 2) "Appearance" else "Settings"
-                textSize = 19f
-                includeFontPadding = false
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(p.textPrimary)
-            }
-            topBar.addView(backBtn)
-            topBar.addView(titleTv)
-            return
-        }
+        syncBackCallbackEnabled()
 
         /* Main Store Top Bar (Download + Sun/Moon + 3 Horizontal Lines for Settings — NO CG avatar!) */
         bottomNav.visibility = View.VISIBLE
@@ -299,9 +447,7 @@ class MainActivity : AppCompatActivity() {
             setDarkTheme(!darkMode)
         }
         val btnMenu = makeCircleIconButton(MaterialIconType.MENU_LINES, 0, 0) {
-            settingsPage = 1
-            rebuildChrome()
-            renderCurrentScreen()
+            pushOverlayPage(1, "Settings", buildSettingsScreen())
         }
 
         topBar.addView(storeIcon)
@@ -387,21 +533,13 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_THEME, if (darkMode) 0 else 1).apply()
         rebuildChrome()
         renderCurrentScreen()
+        rebuildOpenOverlaysForTheme()
     }
 
     private fun renderCurrentScreen() {
         currentSwipeRefresh = null
         contentContainer.removeAllViews()
-        when (settingsPage) {
-            1 -> {
-                contentContainer.addView(buildSettingsScreen())
-                return
-            }
-            2 -> {
-                contentContainer.addView(buildAppearanceScreen())
-                return
-            }
-        }
+        syncBackCallbackEnabled()
         when (activeTab) {
             0 -> contentContainer.addView(buildAppsHomeTab())
             1 -> contentContainer.addView(buildSearchTab())
@@ -1083,9 +1221,7 @@ class MainActivity : AppCompatActivity() {
             "Appearance",
             if (darkMode) "Dark theme" else "Light theme"
         ) {
-            settingsPage = 2
-            rebuildChrome()
-            renderCurrentScreen()
+            pushOverlayPage(2, "Appearance", buildAppearanceScreen())
         })
         group.addView(makeDivider())
 
@@ -1098,7 +1234,7 @@ class MainActivity : AppCompatActivity() {
             CatalogRepository.clearScreenshotCache()
             bitmapCache.clear()
             Toast.makeText(this, "Cache cleared", Toast.LENGTH_SHORT).show()
-            renderCurrentScreen()
+            rebuildOpenOverlaysForTheme()
         })
         group.addView(makeDivider())
 
@@ -1459,20 +1595,62 @@ class MainActivity : AppCompatActivity() {
         topRow.addView(btnClose)
         handleArea.addView(topRow)
 
-        /* Handle-only touch swipe gesture: drag down to dismiss, drag up to expand! */
+        /* Handle-only interactive swipe: drag UP -> 100% Full Screen; drag DOWN -> 85% or Dismiss! */
+        val screenH = resources.displayMetrics.heightPixels
+        val peekH = (screenH * 0.84f).roundToInt()
+        val fullH = screenH
+        var sheetContainerView: View? = null
+        var isFullScreenSheet = false
+        var startHeight = peekH
         var downRawY = 0f
         var draggingHandle = false
+
+        fun animateSheetHeight(targetH: Int, full: Boolean) {
+            val bs = sheetContainerView ?: return
+            isFullScreenSheet = full
+            sheetRoot.background = if (full) StoreTheme.topRoundedBox(sheetBgColor, 0f)
+                                   else StoreTheme.topRoundedBox(sheetBgColor, dp(24).toFloat())
+            val fromH = bs.layoutParams.height.takeIf { it > 0 } ?: bs.height
+            android.animation.ValueAnimator.ofInt(fromH, targetH).apply {
+                duration = 210L
+                interpolator = DecelerateInterpolator(1.5f)
+                addUpdateListener { anim ->
+                    bs.layoutParams.height = anim.animatedValue as Int
+                    bs.requestLayout()
+                }
+                start()
+            }
+            sheetRoot.animate().translationY(0f).setDuration(180L).start()
+        }
+
         handleArea.setOnTouchListener { _, ev ->
+            val bs = sheetContainerView
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawY = ev.rawY
+                    startHeight = bs?.layoutParams?.height?.takeIf { it > 0 } ?: peekH
                     draggingHandle = true
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (draggingHandle) {
+                    if (draggingHandle && bs != null) {
                         val dy = ev.rawY - downRawY
-                        sheetRoot.translationY = max(0f, dy)
+                        if (dy < 0f) {
+                            /* Swiping UP -> dynamically grow sheet right to top of screen! */
+                            val nh = (startHeight - dy).roundToInt().coerceIn(peekH, fullH)
+                            bs.layoutParams.height = nh
+                            bs.requestLayout()
+                            sheetRoot.translationY = 0f
+                        } else if (isFullScreenSheet && dy < dp(120)) {
+                            /* Pulling down slightly from full screen -> shrink back smoothly */
+                            val nh = (fullH - dy).roundToInt().coerceIn(peekH, fullH)
+                            bs.layoutParams.height = nh
+                            bs.requestLayout()
+                            sheetRoot.translationY = 0f
+                        } else {
+                            /* Pulling down further -> slide down toward dismiss */
+                            sheetRoot.translationY = max(0f, dy - if (isFullScreenSheet) (fullH - peekH) else 0)
+                        }
                     }
                     true
                 }
@@ -1480,14 +1658,26 @@ class MainActivity : AppCompatActivity() {
                     if (draggingHandle) {
                         val dy = ev.rawY - downRawY
                         draggingHandle = false
-                        if (dy > dp(85)) {
-                            sheetRoot.animate()
-                                .translationY(sheetRoot.height.toFloat().coerceAtLeast(600f))
-                                .setDuration(180L)
-                                .withEndAction { dialog.dismiss() }
-                                .start()
-                        } else {
-                            sheetRoot.animate().translationY(0f).setDuration(160L).start()
+                        when {
+                            dy < -dp(35) -> {
+                                /* Swiped UP -> expand cleanly to 100% fullscreen! */
+                                animateSheetHeight(fullH, true)
+                            }
+                            isFullScreenSheet && dy > dp(45) && dy < dp(175) -> {
+                                /* Gentle pull down from fullscreen -> snap cleanly back to 84% card */
+                                animateSheetHeight(peekH, false)
+                            }
+                            (!isFullScreenSheet && dy > dp(85)) || (isFullScreenSheet && dy >= dp(175)) -> {
+                                /* Strong pull down -> dismiss smoothly */
+                                sheetRoot.animate()
+                                    .translationY(screenH.toFloat())
+                                    .setDuration(190L)
+                                    .withEndAction { dialog.dismiss() }
+                                    .start()
+                            }
+                            else -> {
+                                animateSheetHeight(if (isFullScreenSheet) fullH else peekH, isFullScreenSheet)
+                            }
                         }
                     }
                     true
@@ -1725,14 +1915,14 @@ class MainActivity : AppCompatActivity() {
         dialog.setOnShowListener {
             val bottomSheet = dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
             if (bottomSheet != null) {
+                sheetContainerView = bottomSheet
                 bottomSheet.setBackgroundColor(Color.TRANSPARENT)
-                val maxH = (resources.displayMetrics.heightPixels * 0.88f).roundToInt()
-                bottomSheet.layoutParams.height = maxH
+                bottomSheet.layoutParams.height = peekH
                 bottomSheet.requestLayout()
                 val behavior = BottomSheetBehavior.from(bottomSheet)
                 behavior.state = BottomSheetBehavior.STATE_EXPANDED
                 behavior.skipCollapsed = true
-                /* CRITICAL: Disable body swipe-to-dismiss so scrolling UP inside content NEVER closes the sheet! */
+                /* Body scroll stays 100% native; handle bar controls fullscreen expand & dismiss! */
                 behavior.isDraggable = false
             }
         }

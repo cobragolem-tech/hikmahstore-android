@@ -49,13 +49,13 @@ jobs:
           name: hikmahstore-android-apks
           path: dist/*.apk
 
-      - name: Publish to GitHub Release (v1.2.0)
+      - name: Publish to GitHub Release (v1.2.1)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2.0
-          name: Hikmah Store (Android) v1.2.0
+          tag_name: v1.2.1
+          name: Hikmah Store (Android) v1.2.1
           body: |
-            ### Hikmah Store (Android) — Release v1.2.0
+            ### Hikmah Store (Android) — Release v1.2.1
             - Native Pull-to-Refresh (`SwipeRefreshLayout`) + Auto-Refresh on launch
             - Dynamic app icons fetched directly from each app's GitHub folder (`<app-id>/icon.png`)
             - Handle-only Bottom Sheet swipe (fixes accidental close while scrolling app details!)

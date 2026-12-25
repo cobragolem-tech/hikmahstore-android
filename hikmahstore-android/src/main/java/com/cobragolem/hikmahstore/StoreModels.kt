@@ -198,7 +198,7 @@ object CatalogRepository {
         val selfUpdate = if (selfObj != null) {
             StoreSelfUpdate(
                 packageName = selfObj.optString("packageName", "com.cobragolem.hikmahstore.android"),
-                versionName = selfObj.optString("versionName", "1.2.0"),
+                versionName = selfObj.optString("versionName", "1.2.1"),
                 versionCode = selfObj.optInt("versionCode", 3),
                 sizeLabel = selfObj.optString("sizeLabel", "5.6 MB"),
                 apkUrl = selfObj.optString("apkUrl", ""),

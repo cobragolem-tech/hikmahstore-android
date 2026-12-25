@@ -3,11 +3,11 @@
   "updatedAt": "2026-12-25",
   "storeSelfUpdate": {
     "packageName": "com.cobragolem.hikmahstore.android",
-    "versionName": "1.2.0",
-    "versionCode": 3,
+    "versionName": "1.2.1",
+    "versionCode": 4,
     "sizeLabel": "5.6 MB",
     "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/latest/download/hikmahstore-android.apk",
-    "changelog": "v1.2.0: Pull-to-refresh + auto-refresh on launch, dynamic app icons fetched from each app's GitHub folder, handle-only bottom sheet swipe, fixed fullscreen screenshot viewer with gallery controls, dedicated Settings & Appearance switch screen, About tab, and zero dummy apps."
+    "changelog": "v1.2.1: Pull-to-refresh + auto-refresh on launch, dynamic app icons fetched from each app's GitHub folder, handle-only bottom sheet swipe, fixed fullscreen screenshot viewer with gallery controls, dedicated Settings & Appearance switch screen, About tab, and zero dummy apps."
   },
   "freshDrop": {
     "appId": "hikmah-paint",

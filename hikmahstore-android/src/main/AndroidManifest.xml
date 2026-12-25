@@ -24,7 +24,8 @@
         android:label="Hikmah Store"
         android:supportsRtl="true"
         android:theme="@style/Theme.HikmahStore"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="false"
+        android:enableOnBackInvokedCallback="true">
 
         <activity
             android:name=".MainActivity"
