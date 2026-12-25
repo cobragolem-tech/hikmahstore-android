@@ -2948,7 +2948,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         text = when {
                             isDlNow -> "Downloading..."
                             downloaded -> "Downloaded • Tap to select"
-                            else -> "${item.sizeLabel} • Tap Download for offline use"
+                            else -> "${item.sizeLabel()} • Tap Download for offline use"
                         }
                         textSize = 11.5f; setTextColor(p.textSecondary)
                     })
