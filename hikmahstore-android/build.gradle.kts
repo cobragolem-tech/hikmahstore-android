@@ -11,14 +11,32 @@ android {
         applicationId = "com.cobragolem.hikmahstore.android"
         minSdk = 24
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.2.1"
+        versionCode = 5
+        versionName = "1.3.0"
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("HIKMAH_KEYSTORE_FILE")
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                storeFile = file(ksPath)
+                storeType = "PKCS12"
+                storePassword = System.getenv("HIKMAH_KEYSTORE_PASS") ?: ""
+                keyAlias = System.getenv("HIKMAH_KEY_ALIAS") ?: "hikmah"
+                keyPassword = System.getenv("HIKMAH_KEY_PASS") ?: ""
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            val ksPath = System.getenv("HIKMAH_KEYSTORE_FILE")
+            signingConfig = if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             isDebuggable = true

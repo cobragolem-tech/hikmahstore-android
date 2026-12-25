@@ -200,9 +200,8 @@ class WaqtPrefs(context: Context) {
         get() = sp.getInt("tsb_total_all", 0)
         set(v) = sp.edit().putInt("tsb_total_all", v.coerceAtLeast(0)).apply()
 
-    /* 0 = Full Azan (or Phone Alarm Ringtone if no Azan uploaded), 1 = Notification Only */
-    var alertMode: Int
-        get() = sp.getInt("alert_mode", 0).coerceIn(0, 1)
-        set(v) = sp.edit().putInt("alert_mode", v.coerceIn(0, 1)).apply()
+    var bgSetupPrompted: Boolean
+        get() = sp.getBoolean("bg_setup_prompted", false)
+        set(v) = sp.edit().putBoolean("bg_setup_prompted", v).apply()
 }
 

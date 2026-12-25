@@ -42,34 +42,29 @@ object MasjidFinder {
         var lastErr: Exception? = null
         val maxKm = (radiusMeters / 1000.0).coerceAtLeast(7.0)
 
-        fun addIfStrictSunni(
-            rawName: String,
-            altTags: String,
-            addr: String,
-            mLat: Double,
-            mLng: Double
-        ) {
+        val addIfStrictSunni: (String, String, String, Double, Double) -> Unit = { rawName, altTags, addr, mLat, mLng ->
             val name = rawName.trim()
-            if (name.isBlank() || (mLat == 0.0 && mLng == 0.0)) return
-            val combined = "$name $altTags".lowercase(Locale.US)
-            /* HARD STRICT FILTER: Must explicitly contain "sunni" */
-            if (!combined.contains("sunni")) return
-
-            val dist = PrayerTimeEngine.distanceKm(lat, lng, mLat, mLng)
-            if (dist > maxKm) return
-
-            val dedupKey = "${name.lowercase(Locale.US)}_${(mLat * 500).toInt()}_${(mLng * 500).toInt()}"
-            if (merged.containsKey(dedupKey)) return
-
-            val isMadrasa = combined.contains("madrasa") || combined.contains("madarsa") || combined.contains("darul")
-            merged[dedupKey] = NearbyMasjid(
-                name = name,
-                address = addr.ifBlank { "Tap for Google Maps directions" },
-                lat = mLat,
-                lng = mLng,
-                distanceKm = dist,
-                isMadrasa = isMadrasa
-            )
+            if (name.isNotBlank() && (mLat != 0.0 || mLng != 0.0)) {
+                val combined = "$name $altTags".lowercase(Locale.US)
+                /* HARD STRICT FILTER: Must explicitly contain "sunni" */
+                if (combined.contains("sunni")) {
+                    val dist = PrayerTimeEngine.distanceKm(lat, lng, mLat, mLng)
+                    if (dist <= maxKm) {
+                        val dedupKey = "${name.lowercase(Locale.US)}_${(mLat * 500).toInt()}_${(mLng * 500).toInt()}"
+                        if (!merged.containsKey(dedupKey)) {
+                            val isMadrasa = combined.contains("madrasa") || combined.contains("madarsa") || combined.contains("darul")
+                            merged[dedupKey] = NearbyMasjid(
+                                name = name,
+                                address = addr.ifBlank { "Tap for Google Maps directions" },
+                                lat = mLat,
+                                lng = mLng,
+                                distanceKm = dist,
+                                isMadrasa = isMadrasa
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         /* --- TIER 1: Indexed Overpass Query (ONLY scans places_of_worship -> super fast!) --- */
@@ -96,7 +91,7 @@ object MasjidFinder {
                     val raw = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
                     conn.disconnect()
                     anySuccess = true
-                    parseOverpassInto(raw, ::addIfStrictSunni)
+                    parseOverpassInto(raw, addIfStrictSunni)
                     break
                 } else {
                     lastErr = Exception("Overpass HTTP $code")
@@ -123,7 +118,7 @@ object MasjidFinder {
                         val raw = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
                         conn.disconnect()
                         anySuccess = true
-                        parsePhotonInto(raw, ::addIfStrictSunni)
+                        parsePhotonInto(raw, addIfStrictSunni)
                     } else {
                         conn.disconnect()
                     }
@@ -154,7 +149,7 @@ object MasjidFinder {
                     val raw = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
                     conn.disconnect()
                     anySuccess = true
-                    parseNominatimInto(raw, ::addIfStrictSunni)
+                    parseNominatimInto(raw, addIfStrictSunni)
                 } else {
                     lastErr = Exception("Map server HTTP ${conn.responseCode}")
                     conn.disconnect()

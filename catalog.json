@@ -3,11 +3,11 @@
   "updatedAt": "2026-12-25",
   "storeSelfUpdate": {
     "packageName": "com.cobragolem.hikmahstore.android",
-    "versionName": "1.2.1",
-    "versionCode": 4,
+    "versionName": "1.3.0",
+    "versionCode": 5,
     "sizeLabel": "5.6 MB",
     "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/latest/download/hikmahstore-android.apk",
-    "changelog": "Hikmah Store (Android) v1.2.1 with Predictive Back animation, full-screen handle swipe, and live Hikmah Waqt launch."
+    "changelog": "v1.3.0: Permanent official Hikmah Foundation release signing! Seamless 1-tap in-place updates & self-updates with zero uninstall needed."
   },
   "freshDrop": {
     "appId": "hikmah-waqt",
@@ -25,17 +25,17 @@
       "category": "Deen",
       "developer": "Hikma Foundation • Cobra Golem Tech",
       "packageName": "com.cobragolem.hikmahwaqt",
-      "versionName": "1.1.0",
-      "versionCode": 3,
+      "versionName": "1.0.1",
+      "versionCode": 2,
       "sizeLabel": "4.8 MB",
       "rating": "5.0",
-      "tag": "New",
+      "tag": "Updated",
       "accentHex": "#22B14C",
       "iconUrl": "https://raw.githubusercontent.com/cobragolem-tech/hikmahstore-android/main/hikmah-waqt/icon.png",
       "status": "available",
       "screenshotsFolder": "hikmah-waqt",
       "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/latest/download/hikmah-waqt.apk",
-      "whatsNew": "• Embedded live Google Maps right inside the Masjid tab (auto-prompts GPS & searches nearby Sunni Masjids)\n• Dynamic GitHub Azan Audio Engine (normal-azan & fajr-azan folders — auto-downloads offline; falls back to Phone Alarm/Ringtone when empty)\n• Full Foreground Azan Service with 1-tap Stop button + Notification-Only mode toggle\n• Dedicated Background & Unrestricted Battery + Exact Alarm permissions screen in Settings",
+      "whatsNew": "• Fixed Nearby Sunni Masjid HTTP 504 timeout (fast 3-tier indexed OSM + Photon + Nominatim finder)\n• Added 1-tap Background & Unrestricted Battery onboarding popup + Settings status for reliable Namaz alarms\n• Permanently signed release build for seamless future updates\n• Theme-matched Material 3 quick dialogs (Dark & Light)",
       "description": "Fast, 100% ad-free and offline-first Islamic utility built by Hikma Foundation & Cobra Golem Tech. Features accurate apparent solar Namaz calculations (Hanafi Misl-e-Sani default with 1-tap switch to Shafi'i, Maliki, Hanbali), local masjid ±10 min offsets, 3 Mamnu/Makrooh auqat alerts, Ishraq/Chasht/Awwabin/Tahajjud timings, live 2.5D Masjid sky, Panj Ganj-e-Qadriya Tasbih, Fatiha ka Tareeqa, offline Qibla compass, and strict nearby Sunni Masjid finder.",
       "platforms": [
         "Android"
@@ -48,8 +48,8 @@
       "category": "Creative",
       "developer": "Hikma Foundation • Cobra Golem Tech",
       "packageName": "com.cobragolem.hikmahpaint",
-      "versionName": "1.0.0",
-      "versionCode": 1,
+      "versionName": "1.0.1",
+      "versionCode": 2,
       "sizeLabel": "3.8 MB",
       "rating": "4.9",
       "tag": "Featured",
@@ -58,7 +58,7 @@
       "status": "available",
       "screenshotsFolder": "hikmah-paint",
       "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/latest/download/hikmah-paint.apk",
-      "whatsNew": "• Native Windows 11 style Paint for Android\n• Open any photo directly from Gallery / Files / WhatsApp\n• 9 artistic brushes, 23 shapes (with smooth Cloud Callout), multi-layer support & transparent PNG export\n• 2-finger pinch-to-zoom, pan & 2-finger tap Undo",
+      "whatsNew": "• Permanently signed with official Hikmah Foundation release key for seamless in-place updates\n• Native Windows 11 style Paint for Android with 9 brushes, 23 shapes, layers & Gallery 'Open with Paint'",
       "description": "Fast, zero-ad native Android Paint built by Cobra Golem Tech for the Hikmah ecosystem. Open images directly from Gallery or File Manager using 'Open with Paint', draw smoothly with 9 artistic brushes, 23 vector shapes, layers, background remover, and save crisp PNGs straight to Pictures/HikmahPaint.",
       "platforms": [
         "Android",

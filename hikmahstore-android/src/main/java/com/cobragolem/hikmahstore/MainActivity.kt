@@ -47,8 +47,8 @@ class MainActivity : AppCompatActivity() {
         const val KEY_RECENT = "recent_searches"
         const val REPO_URL = "https://github.com/cobragolem-tech/hikmahstore-android"
         const val WEB_URL = "https://cobragolem.in"
-        const val STORE_BUILD_VERSION = "1.2.1"
-        const val STORE_VERSION_CODE = 4
+        const val STORE_BUILD_VERSION = "1.3.0"
+        const val STORE_VERSION_CODE = 5
     }
 
     private var darkMode = true

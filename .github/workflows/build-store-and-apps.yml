@@ -7,7 +7,6 @@ on:
       - 'screenshots/**'
       - 'README.md'
       - 'catalog.json'
-      - 'hikmah-waqt/azan-sound/**'
   workflow_dispatch:
 
 permissions:
@@ -34,32 +33,50 @@ jobs:
       - name: Accept Android SDK Licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
 
-      - name: Build Hikmah Store, Hikmah Paint & Hikmah Waqt APKs
-        run: gradle :hikmahstore-android:assembleDebug :hikmah-paint:assembleDebug :hikmah-waqt:assembleDebug --no-daemon
+      - name: Decode Permanent Release Keystore
+        env:
+          HIKMAH_KEYSTORE_B64: ${{ secrets.HIKMAH_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$HIKMAH_KEYSTORE_B64" ]; then
+            echo "::error::HIKMAH_KEYSTORE_B64 secret is missing! Run fix-all-signing-and-waqt-v1.4.0.sh in Termux first."
+            exit 1
+          fi
+          echo "$HIKMAH_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/hikmah-release.p12"
+          ls -lh "$RUNNER_TEMP/hikmah-release.p12"
 
-      - name: Collect Built APKs
+      - name: Build Permanently Signed Release APKs (Store + Paint + Waqt)
+        env:
+          HIKMAH_KEYSTORE_FILE: ${{ runner.temp }}/hikmah-release.p12
+          HIKMAH_KEYSTORE_PASS: ${{ secrets.HIKMAH_KEYSTORE_PASS }}
+          HIKMAH_KEY_ALIAS: ${{ secrets.HIKMAH_KEY_ALIAS }}
+          HIKMAH_KEY_PASS: ${{ secrets.HIKMAH_KEY_PASS }}
+        run: gradle :hikmahstore-android:assembleRelease :hikmah-paint:assembleRelease :hikmah-waqt:assembleRelease --no-daemon
+
+      - name: Collect Signed APKs
         run: |
           mkdir -p dist
-          cp hikmahstore-android/build/outputs/apk/debug/hikmahstore-android-debug.apk dist/hikmahstore-android.apk
-          cp hikmah-paint/build/outputs/apk/debug/hikmah-paint-debug.apk dist/hikmah-paint.apk
-          cp hikmah-waqt/build/outputs/apk/debug/hikmah-waqt-debug.apk dist/hikmah-waqt.apk
+          cp hikmahstore-android/build/outputs/apk/release/hikmahstore-android-release.apk dist/hikmahstore-android.apk
+          cp hikmah-paint/build/outputs/apk/release/hikmah-paint-release.apk dist/hikmah-paint.apk
+          cp hikmah-waqt/build/outputs/apk/release/hikmah-waqt-release.apk dist/hikmah-waqt.apk
           ls -lh dist/
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: hikmah-ecosystem-apks
+          name: hikmah-ecosystem-signed-apks
           path: dist/*.apk
 
       - name: Publish to GitHub Release (v1.4.0)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.4.0
-          name: Hikmah Store & Hikmah Waqt Launch (v1.4.0)
+          name: Hikmah Ecosystem Permanent Signed Release (v1.4.0)
           body: |
-            ### Official Launch: Hikmah Waqt v1.0.0 + Hikmah Store v1.2.1 + Paint v1.0.0
-            - **Direct Store APK:** `hikmahstore-android.apk`
-            - **Inside Hikmah Store:** Install **Hikmah Waqt** (Ad-free Namaz, Panj Ganj-e-Qadriya, Qibla, Fatiha Guide, Nearby Sunni Masjids) and **Paint** with 1 tap!
+            ### Official Permanently Signed Release (v1.4.0)
+            - **Consistent Signing Key:** All future updates & Hikmah Store self-updates install seamlessly in-place with zero uninstall needed!
+            - **Hikmah Store v1.3.0** (`hikmahstore-android.apk`)
+            - **Hikmah Waqt v1.0.1** (`hikmah-waqt.apk`) — Fixed Masjid HTTP 504 + First-launch Background/Unrestricted Battery popup
+            - **Paint v1.0.1** (`hikmah-paint.apk`)
           files: |
             dist/hikmahstore-android.apk
             dist/hikmah-paint.apk

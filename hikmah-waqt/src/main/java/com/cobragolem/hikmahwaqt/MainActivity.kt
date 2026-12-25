@@ -1,6 +1,7 @@
 package com.cobragolem.hikmahwaqt
 
 import android.Manifest
+import android.app.AlarmManager
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -17,13 +18,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
 import android.os.*
-import android.app.AlarmManager
 import android.provider.Settings
-import android.webkit.GeolocationPermissions
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -49,7 +44,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private companion object {
-        const val APP_VERSION = "1.1.0"
+        const val APP_VERSION = "1.0.1"
         const val REPO_URL = "https://github.com/cobragolem-tech/hikmahstore-android"
         const val WEB_URL = "https://cobragolem.in"
     }
@@ -87,10 +82,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var tvTasbihTarget: TextView? = null
     private var tvTasbihTotal: TextView? = null
 
-    /* Embedded Google Maps Masjid Tab state */
-    private var masjidWebView: WebView? = null
-    private var masjidLocStatusTv: TextView? = null
-    private var gpsTriggeredForMasjid = false
+    /* Masjid Finder state */
+    private var nearbyMasjids: List<NearbyMasjid>? = null
+    private var masjidError: String? = null
+    private var masjidLoading = false
 
     /* Qibla Compass Sensors */
     private var sensorManager: SensorManager? = null
@@ -125,8 +120,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         ActivityResultContracts.RequestPermission()
     ) { _ ->
         PrayerAlarmScheduler.scheduleAllForToday(this)
-        /* Auto-sync custom GitHub Azan audio (normal-azan / fajr-azan) in background */
-        Thread { AzanAudioRepository.syncFromGitHubBlocking(applicationContext) }.start()
     }
 
     private fun pal(): WaqtPalette = if (prefs.darkMode) WaqtTheme.DARK else WaqtTheme.LIGHT
@@ -192,17 +185,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         buildShell()
         renderActiveTab()
+
+        /* First-launch Background & Unrestricted Battery onboarding popup */
+        if (!prefs.bgSetupPrompted && !isBatteryUnrestricted()) {
+            tickerHandler.postDelayed({
+                if (!isFinishing && !isDestroyed && !isBatteryUnrestricted()) {
+                    showBackgroundPermissionDialog(isFirstLaunch = true)
+                }
+            }, 700L)
+        }
     }
 
     override fun onResume() {
         super.onResume()
         recalcTimes()
+        PrayerAlarmScheduler.scheduleAllForToday(this)
+        if (overlayTags.isNotEmpty()) rebuildOpenOverlaysForTheme()
         tickerHandler.removeCallbacks(tickerRunnable)
         tickerHandler.post(tickerRunnable)
         if (activeTab == 3) startCompassSensors()
-        if (overlayTags.contains("background") || overlayTags.contains("menu")) {
-            rebuildOpenOverlaysForTheme()
-        }
     }
 
     override fun onPause() {
@@ -400,31 +401,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun switchTab(idx: Int) {
-        if (activeTab == 1 && idx != 1) {
-            destroyMasjidWebView()
-        }
         activeTab = idx
         if (idx == 3) startCompassSensors() else stopCompassSensors()
         rebuildChrome()
         renderActiveTab()
-        if (idx == 1) {
-            /* Always request fresh GPS location whenever user opens Masjid search tab */
-            requestGpsOnce(forMasjidTab = true)
-        }
-    }
-
-    private fun destroyMasjidWebView() {
-        try {
-            masjidWebView?.stopLoading()
-            masjidWebView?.destroy()
-        } catch (_: Exception) {}
-        masjidWebView = null
-        masjidLocStatusTv = null
-    }
-
-    override fun onDestroy() {
-        destroyMasjidWebView()
-        super.onDestroy()
     }
 
     private fun setDarkTheme(enableDark: Boolean) {
@@ -442,8 +422,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             "fiqh" -> buildFiqhSettingsBody()
             "offsets" -> buildOffsetsBody()
             "location" -> buildLocationBody()
-            "azan" -> buildAzanAlertsBody()
-            "background" -> buildBackgroundPermsBody()
             "appearance" -> buildAppearanceBody()
             "about" -> buildAboutBody()
             else -> View(this)
@@ -890,141 +868,128 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    /* ==================== TAB 1: EMBEDDED GOOGLE MAPS SUNNI MASJID FINDER ==================== */
+    /* ==================== TAB 1: NEARBY SUNNI MASJID & MADRASA FINDER ==================== */
 
-    private fun buildSunniMapsSearchUrl(): String {
-        return String.format(
-            Locale.US,
-            "https://www.google.com/maps/search/Sunni+Masjid/@%.6f,%.6f,15z",
-            prefs.lat, prefs.lng
-        )
+    private fun triggerMasjidSearch() {
+        if (masjidLoading) return
+        masjidLoading = true
+        masjidError = null
+        if (activeTab == 1) renderActiveTab()
+        val lat = prefs.lat
+        val lng = prefs.lng
+        Thread {
+            val res = MasjidFinder.fetchNearbySunniMasjids(lat, lng, 7000)
+            runOnUiThread {
+                masjidLoading = false
+                res.onSuccess { list ->
+                    nearbyMasjids = list
+                    masjidError = null
+                }.onFailure { err ->
+                    masjidError = err.message ?: "Internet connection required"
+                }
+                if (activeTab == 1) renderActiveTab()
+            }
+        }.start()
     }
 
-    private fun reloadMasjidWebViewIfOpen() {
-        val wv = masjidWebView ?: return
-        masjidLocStatusTv?.text = "Live Google Maps • ${prefs.cityName}"
-        wv.loadUrl(buildSunniMapsSearchUrl())
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
     private fun buildMasjidTab(): View {
         val p = pal()
-        destroyMasjidWebView()
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-            )
+        if (nearbyMasjids == null && !masjidLoading && masjidError == null) {
+            triggerMasjidSearch()
         }
 
-        /* Compact Top Control Bar above Embedded Google Maps */
-        val bar = LinearLayout(this).apply {
+        val scroll = ScrollView(this)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(26))
+        }
+
+        /* Header Info + Strict Sunni Filter Badge */
+        val hdrCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
+            setPadding(dp(14), dp(13), dp(14), dp(13))
+        }
+        val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(p.surface)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
         }
-        val infoCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        infoCol.addView(TextView(this).apply {
+        topRow.addView(TextView(this).apply {
             text = "Nearby Sunni Masjids"
-            textSize = 14.5f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
+            textSize = 16.5f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
-        val stTv = TextView(this).apply {
-            text = "Live Google Maps • ${prefs.cityName}"
-            textSize = 11f; setTextColor(p.accent)
-            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
-        }
-        masjidLocStatusTv = stTv
-        infoCol.addView(stTv)
+        topRow.addView(makeActionPill("Refresh", filled = false) { triggerMasjidSearch() })
+        hdrCard.addView(topRow)
 
-        val btnGps = makeActionPill("GPS", filled = false) {
-            requestGpsOnce(forMasjidTab = true)
-        }
-        val btnFull = makeActionPill("Open App", filled = true) {
-            openMapQuery(
-                "geo:${prefs.lat},${prefs.lng}?q=" + Uri.encode("Sunni Masjid"),
-                buildSunniMapsSearchUrl()
-            )
-        }
+        hdrCard.addView(TextView(this).apply {
+            text = "Strict Filter ON: Sirf 'Sunni' naam wali Masjids & Madaris (${prefs.cityName} ke 7 km ke andar). Naye ilaqe mein local tasdeeq zaroor karein."
+            textSize = 11.5f; setTextColor(p.textSecondary); setPadding(0, dp(6), 0, dp(10))
+        })
 
-        bar.addView(infoCol)
-        bar.addView(btnGps)
-        bar.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(6), 1) })
-        bar.addView(btnFull)
-        root.addView(bar)
-        root.addView(makeDivider())
+        hdrCard.addView(makeActionPill("Search 'Sunni Masjid' on Google Maps", filled = true) {
+            openMapQuery("geo:${prefs.lat},${prefs.lng}?q=" + Uri.encode("Sunni Masjid"),
+                         "https://www.google.com/maps/search/Sunni+Masjid/@${prefs.lat},${prefs.lng},14z")
+        })
+        body.addView(hdrCard)
 
-        /* Embedded Google Maps WebView Container + Progress Bar */
-        val mapFrame = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        }
-        val progBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(3), Gravity.TOP)
-        }
-
-        val webView = WebView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-            )
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.setGeolocationEnabled(true)
-            settings.loadWithOverviewMode = true
-            settings.useWideViewPort = true
-            settings.builtInZoomControls = false
-            settings.userAgentString = settings.userAgentString.replace("; wv", "")
-
-            webChromeClient = object : WebChromeClient() {
-                override fun onGeolocationPermissionsShowPrompt(
-                    origin: String?,
-                    callback: GeolocationPermissions.Callback?
-                ) {
-                    callback?.invoke(origin, true, false)
-                }
-
-                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    progBar.progress = newProgress
-                    progBar.visibility = if (newProgress >= 100) View.GONE else View.VISIBLE
-                }
-            }
-
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                    val url = request?.url?.toString() ?: return false
-                    if (url.startsWith("http://") || url.startsWith("https://")) {
-                        return false // Keep Google Maps browsing right inside the app!
+        when {
+            masjidLoading -> {
+                val pb = ProgressBar(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                        gravity = Gravity.CENTER_HORIZONTAL; setMargins(0, dp(32), 0, dp(10))
                     }
-                    /* Handle intent://, geo:, tel: links gracefully */
-                    try {
-                        if (url.startsWith("intent://")) {
-                            val parsed = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-                            val fallback = parsed.getStringExtra("browser_fallback_url")
-                            try {
-                                startActivity(parsed)
-                            } catch (_: Exception) {
-                                if (!fallback.isNullOrBlank()) view?.loadUrl(fallback)
-                            }
-                        } else {
-                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                        }
-                    } catch (_: Exception) {}
-                    return true
                 }
+                body.addView(pb)
+                body.addView(makeEmptyMsg("Searching nearby Sunni Masjids & Madaris..."))
+            }
+            masjidError != null -> {
+                body.addView(makeEmptyMsg("Could not fetch map list: $masjidError\nUpar Google Maps button se direct check kar sakte hain."))
+            }
+            nearbyMasjids.isNullOrEmpty() -> {
+                body.addView(makeEmptyMsg("7 km ke andar 'Sunni' naam se tagged Masjid map data mein nahi mili.\nUpar 'Search Sunni Masjid on Google Maps' button tap karein."))
+            }
+            else -> {
+                body.addView(makeSectionHeading("Found ${nearbyMasjids!!.size} Places"))
+                val listCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
+                }
+                nearbyMasjids!!.forEachIndexed { i, m ->
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(14), dp(12), dp(14), dp(12))
+                        setOnClickListener {
+                            openMapQuery("geo:${m.lat},${m.lng}?q=${m.lat},${m.lng}(" + Uri.encode(m.name) + ")", "https://www.google.com/maps/search/?api=1&query=${m.lat},${m.lng}")
+                        }
+                    }
+                    val col = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    col.addView(TextView(this).apply {
+                        text = m.name
+                        textSize = 14.5f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
+                    })
+                    col.addView(TextView(this).apply {
+                        val kind = if (m.isMadrasa) "Sunni Madrasa" else "Sunni Masjid"
+                        text = String.format(Locale.US, "%s • %.1f km • %s", kind, m.distanceKm, m.address)
+                        textSize = 11.5f; setTextColor(p.textSecondary); setPadding(0, dp(2), dp(8), 0)
+                    })
+                    row.addView(col)
+                    row.addView(makeActionPill("Go", filled = false) {
+                        openMapQuery("geo:${m.lat},${m.lng}?q=${m.lat},${m.lng}(" + Uri.encode(m.name) + ")", "https://www.google.com/maps/search/?api=1&query=${m.lat},${m.lng}")
+                    })
+                    listCard.addView(row)
+                    if (i < nearbyMasjids!!.lastIndex) listCard.addView(makeDivider())
+                }
+                body.addView(listCard)
             }
         }
 
-        masjidWebView = webView
-        mapFrame.addView(webView)
-        mapFrame.addView(progBar)
-        root.addView(mapFrame)
-
-        webView.loadUrl(buildSunniMapsSearchUrl())
-        return root
+        scroll.addView(body)
+        return scroll
     }
 
     /* ==================== TAB 2: TASBIH (PANJ GANJ-E-QADRIYA + GENERAL + FATIHA SHORTCUT) ==================== */
@@ -1441,23 +1406,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     /* ==================== OVERLAY SCREENS (PREDICTIVE BACK ANIMATED!) ==================== */
 
-    private fun isBatteryUnrestricted(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        return pm.isIgnoringBatteryOptimizations(packageName)
-    }
-
-    private fun canScheduleExact(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
-        val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        return am.canScheduleExactAlarms()
-    }
-
-    private fun hasNotificationPerm(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
-        return ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    }
-
     private fun buildMenuSettingsBody(): View {
         val p = pal()
         val scroll = ScrollView(this)
@@ -1480,32 +1428,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         ) { pushOverlay("fatiha", "Fatiha ka Tareeqa") })
         body.addView(fatihaGroup)
 
-        val azStatus = AzanAudioRepository.getCachedStatus(this)
-        val azSummary = when {
-            prefs.alertMode == 1 -> "Notification only (no long ringtone)"
-            azStatus.normalFileName != null || azStatus.fajrFileName != null -> "Custom GitHub Azan ready (Offline)"
-            else -> "Default Alarm / Ringtone (Auto-detects GitHub Azan)"
-        }
-        val bgOk = isBatteryUnrestricted() && canScheduleExact() && hasNotificationPerm()
-        val bgSummary = if (bgOk) "✓ Unrestricted Battery & Exact Alarms Active"
-                        else "Action needed: Allow Unrestricted Battery for reliable Azan"
-
         val grp = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
         }
-        grp.addView(makeSettingsRow(
-            "Azan & Alerts",
-            azSummary
-        ) { pushOverlay("azan", "Azan & Alerts") })
-        grp.addView(makeDivider())
-
-        grp.addView(makeSettingsRow(
-            "Background & Battery Permissions",
-            bgSummary
-        ) { pushOverlay("background", "Background & Battery") })
-        grp.addView(makeDivider())
-
         grp.addView(makeSettingsRow(
             "Fiqh & Calculation",
             "${prefs.fiqh.label} • ${prefs.calcMethod.shortLabel}"
@@ -1530,229 +1456,31 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         ) { pushOverlay("appearance", "Appearance") })
         grp.addView(makeDivider())
 
+        val bgUnrestricted = isBatteryUnrestricted()
+        grp.addView(makeSettingsRow(
+            "Background & Battery Permission",
+            if (bgUnrestricted) "Unrestricted ✓ — Namaz alarms background mein active hain"
+            else "Restricted ⚠ — Tap karke Unrestricted allow karein"
+        ) {
+            showBackgroundPermissionDialog(isFirstLaunch = false)
+        })
+        grp.addView(makeDivider())
+
+        grp.addView(makeSettingsRow(
+            "Test Namaz Notification",
+            "Check karein ki phone par Namaz alert aa raha hai ya nahi"
+        ) {
+            PrayerAlarmScheduler.showPrayerNotification(this, "Test Namaz", "Now", prefs.cityName)
+            Toast.makeText(this, "Test notification sent!", Toast.LENGTH_SHORT).show()
+        })
+        grp.addView(makeDivider())
+
         grp.addView(makeSettingsRow(
             "About Hikmah Waqt",
             "v$APP_VERSION • Hikma Foundation • Cobra Golem Tech"
         ) { pushOverlay("about", "About Hikmah Waqt") })
 
         body.addView(grp)
-        scroll.addView(body)
-        return scroll
-    }
-
-    private fun buildAzanAlertsBody(): View {
-        val p = pal()
-        val scroll = ScrollView(this)
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(26))
-        }
-
-        body.addView(makeSectionHeading("Namaz Alert Mode"))
-        val modeCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
-        }
-        val modes = listOf(
-            "Azan / Phone Alarm Ringtone" to "GitHub par audio drop hone par poora Azan bajega; warna phone ka alarm/ringtone bajega",
-            "Notification Only" to "Sirf normal notification sound aayega (koi lamba Azan ya alarm ring nahi)"
-        )
-        modes.forEachIndexed { idx, (t, sub) ->
-            val sel = (prefs.alertMode == idx)
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                if (sel) setBackgroundColor(p.activeRowBg)
-                setPadding(dp(16), dp(13), dp(16), dp(13))
-                setOnClickListener {
-                    prefs.alertMode = idx
-                    rebuildOpenOverlaysForTheme()
-                }
-            }
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            col.addView(TextView(this).apply {
-                text = t; textSize = 14.5f; setTypeface(null, Typeface.BOLD)
-                setTextColor(if (sel) p.accent else p.textPrimary)
-            })
-            col.addView(TextView(this).apply {
-                text = sub; textSize = 11.5f; setTextColor(p.textSecondary); setPadding(0, dp(2), dp(8), 0)
-            })
-            row.addView(col)
-            if (sel) {
-                row.addView(TextView(this).apply {
-                    text = "✓"; textSize = 16f; setTypeface(null, Typeface.BOLD); setTextColor(p.accent)
-                })
-            }
-            modeCard.addView(row)
-            if (idx == 0) modeCard.addView(makeDivider())
-        }
-        body.addView(modeCard)
-
-        /* GitHub Azan Audio Status Card */
-        val st = AzanAudioRepository.getCachedStatus(this)
-        body.addView(makeSectionHeading("GitHub Azan Audio (Auto-Fetch)"))
-        val gitCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-        }
-        gitCard.addView(TextView(this).apply {
-            text = "Normal Azan (Zuhr, Asr, Maghrib, Isha):"
-            textSize = 12f; setTextColor(p.textSecondary)
-        })
-        gitCard.addView(TextView(this).apply {
-            text = st.normalFileName ?: "None uploaded — using Phone Alarm Ringtone"
-            textSize = 13.5f; setTypeface(null, Typeface.BOLD)
-            setTextColor(if (st.normalFileName != null) p.accent else p.textPrimary)
-            setPadding(0, dp(2), 0, dp(10))
-        })
-        gitCard.addView(TextView(this).apply {
-            text = "Fajr Azan:"
-            textSize = 12f; setTextColor(p.textSecondary)
-        })
-        gitCard.addView(TextView(this).apply {
-            text = st.fajrFileName ?: "None uploaded — using Normal Azan / Ringtone"
-            textSize = 13.5f; setTypeface(null, Typeface.BOLD)
-            setTextColor(if (st.fajrFileName != null) p.accent else p.textPrimary)
-            setPadding(0, dp(2), 0, dp(12))
-        })
-
-        gitCard.addView(makeActionPill("Sync Azan Audio from GitHub", filled = true) {
-            Toast.makeText(this, "Checking GitHub azan-sound folders...", Toast.LENGTH_SHORT).show()
-            Thread {
-                val updated = AzanAudioRepository.syncFromGitHubBlocking(applicationContext)
-                runOnUiThread {
-                    val foundCount = listOfNotNull(updated.normalFileName, updated.fajrFileName).size
-                    val msg = if (foundCount > 0) "Synced $foundCount Azan audio file(s) offline!"
-                              else "Folders empty — Phone Alarm Ringtone active"
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                    rebuildOpenOverlaysForTheme()
-                }
-            }.start()
-        })
-        body.addView(gitCard)
-
-        /* Test & Stop Controls */
-        body.addView(makeSectionHeading("Test Playback"))
-        val testRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val bTestNorm = makeActionPill("Test Azan / Ring", filled = false) {
-            PrayerAlarmScheduler.triggerPrayerAlert(this, "zuhr", "Zuhr (Test)", "Now", prefs.cityName)
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
-        val bTestFajr = makeActionPill("Test Fajr", filled = false) {
-            PrayerAlarmScheduler.triggerPrayerAlert(this, "fajr", "Fajr (Test)", "Now", prefs.cityName)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(dp(8), 0, dp(8), 0)
-            }
-        }
-        val bStop = makeActionPill("Stop", filled = true) {
-            startService(Intent(this, AzanPlaybackService::class.java).apply {
-                action = AzanPlaybackService.ACTION_STOP
-            })
-        }
-        testRow.addView(bTestNorm)
-        testRow.addView(bTestFajr)
-        testRow.addView(bStop)
-        body.addView(testRow)
-
-        scroll.addView(body)
-        return scroll
-    }
-
-    @SuppressLint("BatteryLife")
-    private fun buildBackgroundPermsBody(): View {
-        val p = pal()
-        val scroll = ScrollView(this)
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(26))
-        }
-
-        body.addView(TextView(this).apply {
-            text = "Namaz ka waqt hone par phone band screen mein bhi bilkul time par Azan aur notification bajne ke liye neeche diye gaye 3 permissions allow karein:"
-            textSize = 12.5f; setTextColor(p.textSecondary); setPadding(dp(4), 0, dp(4), dp(12))
-        })
-
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
-        }
-
-        val batOk = isBatteryUnrestricted()
-        card.addView(makeSettingsRow(
-            "1. Battery Unrestricted (Background Run)",
-            if (batOk) "✓ Allowed — App background mein bina ruke chalega"
-            else "Restricted — Tap karke 'Allow / Unrestricted' karein"
-        ) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                try {
-                    val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                        data = Uri.parse("package:$packageName")
-                    }
-                    startActivity(i)
-                } catch (_: Exception) {
-                    try {
-                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                    } catch (_: Exception) {}
-                }
-            }
-        })
-        card.addView(makeDivider())
-
-        val alarmOk = canScheduleExact()
-        card.addView(makeSettingsRow(
-            "2. Exact Namaz Alarms",
-            if (alarmOk) "✓ Allowed — Exact minute par Namaz alarm bajega"
-            else "Not allowed — Tap karke 'Alarms & reminders' ON karein"
-        ) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                try {
-                    val i = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-                        data = Uri.parse("package:$packageName")
-                    }
-                    startActivity(i)
-                } catch (_: Exception) {}
-            }
-        })
-        card.addView(makeDivider())
-
-        val notifOk = hasNotificationPerm()
-        card.addView(makeSettingsRow(
-            "3. Notifications Permission",
-            if (notifOk) "✓ Allowed — Namaz alerts aur Stop button dikhega"
-            else "Off — Tap karke Notifications allow karein"
-        ) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifOk) {
-                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            } else {
-                try {
-                    val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                        putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                    }
-                    startActivity(i)
-                } catch (_: Exception) {}
-            }
-        })
-        card.addView(makeDivider())
-
-        card.addView(makeSettingsRow(
-            "4. App Battery & Background Info (Samsung / OneUI)",
-            "Agar Samsung phone hai to Battery → 'Unrestricted' select karein"
-        ) {
-            try {
-                val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                    data = Uri.parse("package:$packageName")
-                }
-                startActivity(i)
-            } catch (_: Exception) {}
-        })
-
-        body.addView(card)
         scroll.addView(body)
         return scroll
     }
@@ -2035,7 +1763,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         prefs.cityName = c.name
                         prefs.lat = c.lat
                         prefs.lng = c.lng
-                        reloadMasjidWebViewIfOpen()
+                        nearbyMasjids = null; masjidError = null
                         recalcTimes()
                         PrayerAlarmScheduler.scheduleAllForToday(this@MainActivity)
                         Toast.makeText(this@MainActivity, "Location set to ${c.name}", Toast.LENGTH_SHORT).show()
@@ -2072,8 +1800,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return wrap
     }
 
-    private fun requestGpsOnce(forMasjidTab: Boolean = false) {
-        gpsTriggeredForMasjid = forMasjidTab
+    private fun requestGpsOnce() {
         val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!fine && !coarse) {
@@ -2129,7 +1856,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun applyGpsLocation(loc: Location) {
         prefs.lat = loc.latitude
         prefs.lng = loc.longitude
-        reloadMasjidWebViewIfOpen()
+        nearbyMasjids = null; masjidError = null
 
         Thread {
             var resolved = "My Location"
@@ -2153,16 +1880,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 prefs.cityName = resolved
                 recalcTimes()
                 PrayerAlarmScheduler.scheduleAllForToday(this)
-                if (overlayTags.lastOrNull() == "location") {
-                    Toast.makeText(this, "Location synced: $resolved", Toast.LENGTH_SHORT).show()
-                    popOverlayAnimated()
-                } else if (activeTab == 1 && masjidWebView != null) {
-                    rebuildChrome()
-                    reloadMasjidWebViewIfOpen()
-                } else {
-                    rebuildChrome()
-                    renderActiveTab()
-                }
+                Toast.makeText(this, "Location synced: $resolved", Toast.LENGTH_SHORT).show()
+                if (overlayTags.lastOrNull() == "location") popOverlayAnimated()
+                else { rebuildChrome(); renderActiveTab() }
             }
         }.start()
     }
@@ -2411,6 +2131,161 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             text = msg; textSize = 13f; setTextColor(pal().textSecondary)
             gravity = Gravity.CENTER; setPadding(dp(20), dp(26), dp(20), dp(26))
         }
+    }
+
+
+    /* ==================== BACKGROUND & UNRESTRICTED BATTERY PERMISSION ==================== */
+
+    private fun isBatteryUnrestricted(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun openBatteryAllowPopup() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                /* Triggers native Android popup: "Let Hikmah Waqt always run in background? Allow / Deny" */
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+                return
+            } catch (_: Exception) {}
+        }
+        openAppBatterySettings()
+    }
+
+    private fun openAppBatterySettings() {
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }
+            } catch (_: Exception) {
+                Toast.makeText(this, "Open Phone Settings → Apps → Hikmah Waqt → Battery → Unrestricted", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun openExactAlarmSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+            } catch (_: Exception) {
+                openAppBatterySettings()
+            }
+        }
+    }
+
+    private fun showBackgroundPermissionDialog(isFirstLaunch: Boolean) {
+        val p = pal()
+        val cardBg = if (p.dark) p.surfaceElevated else Color.WHITE
+        val dlg = AlertDialog.Builder(this).create()
+        val unrestricted = isBatteryUnrestricted()
+        val exactAlarmOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (getSystemService(Context.ALARM_SERVICE) as? AlarmManager)?.canScheduleExactAlarms() ?: true
+        } else true
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = WaqtTheme.roundedBox(cardBg, dp(22).toFloat(), p.divider, dp(1))
+            setPadding(dp(20), dp(20), dp(20), dp(16))
+        }
+        card.addView(TextView(this).apply {
+            text = if (unrestricted) "Background Permission Active ✓" else "Allow Background & Alarms"
+            textSize = 18f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
+            setPadding(0, 0, 0, dp(8))
+        })
+        card.addView(TextView(this).apply {
+            text = if (unrestricted) {
+                "Hikmah Waqt ko Unrestricted background access mil chuka hai. Namaz alerts bina ruke waqt par aayenge."
+            } else {
+                "Waqt par Namaz notifications aur alarms ke liye app ko background mein chalne ki permission dein:\n\n• 'Allow Background' par tap karke Allow karein.\n• Ya 'Go to Settings' mein jaakar Battery → Unrestricted select karein."
+            }
+            textSize = 13.5f; setTextColor(p.textSecondary)
+            setLineSpacing(dp(3).toFloat(), 1f); setPadding(0, 0, 0, dp(16))
+        })
+
+        if (!unrestricted) {
+            card.addView(TextView(this).apply {
+                text = "Allow Background (Instant Popup)"
+                textSize = 14f; includeFontPadding = false
+                setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
+                setTextColor(p.primaryBtnText)
+                background = WaqtTheme.roundedBox(p.primaryBtnBg, dp(20).toFloat())
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, dp(8)) }
+                setOnClickListener {
+                    prefs.bgSetupPrompted = true
+                    dlg.dismiss()
+                    openBatteryAllowPopup()
+                }
+            })
+        }
+
+        card.addView(TextView(this).apply {
+            text = "Go to Settings (Battery → Unrestricted)"
+            textSize = 13.5f; includeFontPadding = false
+            setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
+            setTextColor(p.accent)
+            background = WaqtTheme.roundedBox(Color.TRANSPARENT, dp(20).toFloat(), p.outlineStroke, dp(1))
+            setPadding(dp(16), dp(11), dp(16), dp(11))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(8)) }
+            setOnClickListener {
+                prefs.bgSetupPrompted = true
+                dlg.dismiss()
+                openAppBatterySettings()
+            }
+        })
+
+        if (!exactAlarmOk) {
+            card.addView(TextView(this).apply {
+                text = "Allow Exact Namaz Alarms"
+                textSize = 13.5f; includeFontPadding = false
+                setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
+                setTextColor(p.accent)
+                background = WaqtTheme.roundedBox(Color.TRANSPARENT, dp(20).toFloat(), p.outlineStroke, dp(1))
+                setPadding(dp(16), dp(11), dp(16), dp(11))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, dp(6)) }
+                setOnClickListener {
+                    prefs.bgSetupPrompted = true
+                    dlg.dismiss()
+                    openExactAlarmSettings()
+                }
+            })
+        }
+
+        card.addView(TextView(this).apply {
+            text = if (isFirstLaunch) "Later" else "Close"
+            textSize = 13.5f; includeFontPadding = false
+            setTypeface(null, Typeface.BOLD); setTextColor(p.textSecondary)
+            gravity = Gravity.END
+            setPadding(dp(14), dp(8), dp(8), dp(4))
+            setOnClickListener {
+                prefs.bgSetupPrompted = true
+                dlg.dismiss()
+            }
+        })
+
+        dlg.setView(card)
+        dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dlg.show()
     }
 
     private fun openExternalUrl(url: String) {
