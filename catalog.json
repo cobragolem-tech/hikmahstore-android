@@ -13,7 +13,7 @@
     "appId": "hikmah-waqt",
     "badge": "Fresh drop • Hikma Foundation",
     "title": "Hikmah Waqt: Ad-Free Namaz & Ibadat",
-    "subtitle": "Offline 4 Sunni Mazahib (Hanafi default), Live Masjid Sky, Panj Ganj-e-Qadriya, Qibla & Fatiha Guide.",
+    "subtitle": "Always-On Live Namaz Notification, 4 Sunni Mazahib, Live Masjid Sky, Panj Ganj-e-Qadriya & Qibla.",
     "gradientStart": "#0F3D28",
     "gradientEnd": "#22B14C"
   },
@@ -21,22 +21,22 @@
     {
       "id": "hikmah-waqt",
       "name": "Hikmah Waqt",
-      "subtitle": "Deen • Namaz • Qibla • Panj Ganj-e-Qadriya",
+      "subtitle": "Deen • Namaz • Live Notification • Qibla",
       "category": "Deen",
       "developer": "Hikma Foundation • Cobra Golem Tech",
       "packageName": "com.cobragolem.hikmahwaqt",
-      "versionName": "1.0.1",
-      "versionCode": 2,
-      "sizeLabel": "4.8 MB",
+      "versionName": "1.1.0",
+      "versionCode": 3,
+      "sizeLabel": "4.9 MB",
       "rating": "5.0",
-      "tag": "Updated",
+      "tag": "Final",
       "accentHex": "#22B14C",
       "iconUrl": "https://raw.githubusercontent.com/cobragolem-tech/hikmahstore-android/main/hikmah-waqt/icon.png",
       "status": "available",
       "screenshotsFolder": "hikmah-waqt",
       "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/latest/download/hikmah-waqt.apk",
-      "whatsNew": "• Fixed Nearby Sunni Masjid HTTP 504 timeout (fast 3-tier indexed OSM + Photon + Nominatim finder)\n• Added 1-tap Background & Unrestricted Battery onboarding popup + Settings status for reliable Namaz alarms\n• Permanently signed release build for seamless future updates\n• Theme-matched Material 3 quick dialogs (Dark & Light)",
-      "description": "Fast, 100% ad-free and offline-first Islamic utility built by Hikma Foundation & Cobra Golem Tech. Features accurate apparent solar Namaz calculations (Hanafi Misl-e-Sani default with 1-tap switch to Shafi'i, Maliki, Hanbali), local masjid ±10 min offsets, 3 Mamnu/Makrooh auqat alerts, Ishraq/Chasht/Awwabin/Tahajjud timings, live 2.5D Masjid sky, Panj Ganj-e-Qadriya Tasbih, Fatiha ka Tareeqa, offline Qibla compass, and strict nearby Sunni Masjid finder.",
+      "whatsNew": "• Always-On Top-Priority Live Namaz Notification (Salatuk style: + elapsed time, auto - countdown in last 1 hour, ON by default with Settings toggle)\n• Fixed Nearby Sunni Masjid HTTP 504 (fast 3-tier indexed OSM + Photon + Nominatim finder)\n• First-launch Background & Unrestricted Battery onboarding popup\n• Permanently signed release build for seamless 1-tap updates",
+      "description": "Fast, 100% ad-free and offline-first Islamic utility built by Hikma Foundation & Cobra Golem Tech. Features always-on live Namaz status notification (+ elapsed / - last-hour countdown), accurate offline Namaz timings for all 4 Sunni Mazahib (Hanafi default + Shafi'i, Maliki, Hanbali), local masjid ±10 min offsets, 3 Mamnu/Makrooh auqat alerts, Ishraq/Chasht/Awwabin/Tahajjud timings, live 2.5D Masjid sky, Panj Ganj-e-Qadriya Tasbih, Easy Fatiha ka Tareeqa, offline Qibla compass, and strict nearby Sunni Masjid finder.",
       "platforms": [
         "Android"
       ]

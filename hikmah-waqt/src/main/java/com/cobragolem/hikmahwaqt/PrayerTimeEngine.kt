@@ -62,6 +62,8 @@ data class HijriDateInfo(
 
 data class LiveWaqtStatus(
     val currentTitle: String,
+    val currentStartMin: Int,
+    val elapsedSinceStartSec: Long,
     val currentEndsInSec: Long,
     val nextTitle: String,
     val nextStartsInSec: Long,
@@ -245,7 +247,9 @@ object PrayerTimeEngine {
 
         return when {
             nowSec < fajrS -> LiveWaqtStatus(
-                currentTitle = "Isha / Tahajjud",
+                currentTitle = "Isha",
+                currentStartMin = t.ishaMin,
+                elapsedSinceStartSec = (dayS - ishaS) + nowSec,
                 currentEndsInSec = fajrS - nowSec,
                 nextTitle = "Fajr",
                 nextStartsInSec = fajrS - nowSec,
@@ -255,6 +259,8 @@ object PrayerTimeEngine {
             )
             nowSec < sunriseS -> LiveWaqtStatus(
                 currentTitle = "Fajr",
+                currentStartMin = t.fajrMin,
+                elapsedSinceStartSec = nowSec - fajrS,
                 currentEndsInSec = sunriseS - nowSec,
                 nextTitle = "Sunrise",
                 nextStartsInSec = sunriseS - nowSec,
@@ -262,17 +268,27 @@ object PrayerTimeEngine {
                 makroohWarning = makrooh,
                 activeWazifaSlot = PrayerSlot.FAJR
             )
-            nowSec < zuhrS -> LiveWaqtStatus(
-                currentTitle = if (nowSec < ishraqS) "Tulu (Makrooh)" else if (nowSec < zawalS) "Ishraq / Chasht" else "Zawal (Makrooh)",
-                currentEndsInSec = if (nowSec < ishraqS) ishraqS - nowSec else zuhrS - nowSec,
-                nextTitle = "Zuhr",
-                nextStartsInSec = zuhrS - nowSec,
-                activeFarz = null,
-                makroohWarning = makrooh,
-                activeWazifaSlot = PrayerSlot.FAJR
-            )
+            nowSec < zuhrS -> {
+                val segTitle = if (nowSec < ishraqS) "Tulu (Makrooh)" else if (nowSec < zawalS) "Ishraq / Chasht" else "Zawal (Makrooh)"
+                val segStartMin = if (nowSec < ishraqS) t.sunriseMin else if (nowSec < zawalS) t.ishraqMin else t.zawalStartMin
+                val segStartS = segStartMin * 60L
+                val segEndS = if (nowSec < ishraqS) ishraqS else zuhrS
+                LiveWaqtStatus(
+                    currentTitle = segTitle,
+                    currentStartMin = segStartMin,
+                    elapsedSinceStartSec = (nowSec - segStartS).coerceAtLeast(0L),
+                    currentEndsInSec = (segEndS - nowSec).coerceAtLeast(0L),
+                    nextTitle = "Zuhr",
+                    nextStartsInSec = zuhrS - nowSec,
+                    activeFarz = null,
+                    makroohWarning = makrooh,
+                    activeWazifaSlot = PrayerSlot.FAJR
+                )
+            }
             nowSec < asrS -> LiveWaqtStatus(
                 currentTitle = "Zuhr",
+                currentStartMin = t.zuhrMin,
+                elapsedSinceStartSec = nowSec - zuhrS,
                 currentEndsInSec = asrS - nowSec,
                 nextTitle = "Asr",
                 nextStartsInSec = asrS - nowSec,
@@ -282,6 +298,8 @@ object PrayerTimeEngine {
             )
             nowSec < maghribS -> LiveWaqtStatus(
                 currentTitle = "Asr",
+                currentStartMin = t.asrMin,
+                elapsedSinceStartSec = nowSec - asrS,
                 currentEndsInSec = maghribS - nowSec,
                 nextTitle = "Maghrib",
                 nextStartsInSec = maghribS - nowSec,
@@ -291,6 +309,8 @@ object PrayerTimeEngine {
             )
             nowSec < ishaS -> LiveWaqtStatus(
                 currentTitle = "Maghrib",
+                currentStartMin = t.maghribMin,
+                elapsedSinceStartSec = nowSec - maghribS,
                 currentEndsInSec = ishaS - nowSec,
                 nextTitle = "Isha",
                 nextStartsInSec = ishaS - nowSec,
@@ -300,6 +320,8 @@ object PrayerTimeEngine {
             )
             else -> LiveWaqtStatus(
                 currentTitle = "Isha",
+                currentStartMin = t.ishaMin,
+                elapsedSinceStartSec = nowSec - ishaS,
                 currentEndsInSec = (dayS - nowSec) + fajrS,
                 nextTitle = "Fajr",
                 nextStartsInSec = (dayS - nowSec) + fajrS,
@@ -376,6 +398,20 @@ object PrayerTimeEngine {
         val mm = (s % 3600L) / 60L
         val ss = s % 60L
         return String.format("%02d:%02d:%02d", hh, mm, ss)
+    }
+
+    fun formatCompactTimer(seconds: Long): String {
+        val s = seconds.coerceAtLeast(0L)
+        val hh = s / 3600L
+        val mm = (s % 3600L) / 60L
+        val ss = s % 60L
+        return if (hh > 0L) String.format("%d:%02d:%02d", hh, mm, ss)
+               else String.format("%02d:%02d", mm, ss)
+    }
+
+    fun formatMinutes24h(totalMin: Int): String {
+        val m = ((totalMin % 1440) + 1440) % 1440
+        return String.format("%02d:%02d", m / 60, m % 60)
     }
 }
 

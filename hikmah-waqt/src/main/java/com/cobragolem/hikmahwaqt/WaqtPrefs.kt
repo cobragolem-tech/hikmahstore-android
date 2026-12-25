@@ -203,5 +203,9 @@ class WaqtPrefs(context: Context) {
     var bgSetupPrompted: Boolean
         get() = sp.getBoolean("bg_setup_prompted", false)
         set(v) = sp.edit().putBoolean("bg_setup_prompted", v).apply()
+
+    var liveNotificationEnabled: Boolean
+        get() = sp.getBoolean("live_notif_enabled", true)
+        set(v) = sp.edit().putBoolean("live_notif_enabled", v).apply()
 }
 

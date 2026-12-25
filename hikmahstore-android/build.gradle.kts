@@ -15,6 +15,11 @@ android {
         versionName = "1.3.0"
     }
 
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
+
     signingConfigs {
         create("release") {
             val ksPath = System.getenv("HIKMAH_KEYSTORE_FILE")

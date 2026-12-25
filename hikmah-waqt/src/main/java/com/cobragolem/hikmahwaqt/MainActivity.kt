@@ -44,7 +44,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private companion object {
-        const val APP_VERSION = "1.0.1"
+        const val APP_VERSION = "1.1.0"
         const val REPO_URL = "https://github.com/cobragolem-tech/hikmahstore-android"
         const val WEB_URL = "https://cobragolem.in"
     }
@@ -120,6 +120,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         ActivityResultContracts.RequestPermission()
     ) { _ ->
         PrayerAlarmScheduler.scheduleAllForToday(this)
+        LiveWaqtService.sync(this)
     }
 
     private fun pal(): WaqtPalette = if (prefs.darkMode) WaqtTheme.DARK else WaqtTheme.LIGHT
@@ -185,6 +186,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         buildShell()
         renderActiveTab()
+        LiveWaqtService.sync(this)
+
+        if (intent?.getBooleanExtra("open_location_refresh", false) == true) {
+            requestGpsOnce()
+        }
 
         /* First-launch Background & Unrestricted Battery onboarding popup */
         if (!prefs.bgSetupPrompted && !isBatteryUnrestricted()) {
@@ -200,6 +206,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         super.onResume()
         recalcTimes()
         PrayerAlarmScheduler.scheduleAllForToday(this)
+        LiveWaqtService.sync(this)
         if (overlayTags.isNotEmpty()) rebuildOpenOverlaysForTheme()
         tickerHandler.removeCallbacks(tickerRunnable)
         tickerHandler.post(tickerRunnable)
@@ -1454,6 +1461,42 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             "Appearance",
             if (prefs.darkMode) "Dark Mode ON" else "Light Mode ON"
         ) { pushOverlay("appearance", "Appearance") })
+        grp.addView(makeDivider())
+
+        /* Live Always-On Namaz Notification Switch (Salatuk Style — ON by Default) */
+        val liveRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(13), dp(14), dp(13))
+        }
+        val liveCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        liveCol.addView(TextView(this).apply {
+            text = "Live Namaz Notification"
+            textSize = 15f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
+        })
+        liveCol.addView(TextView(this).apply {
+            text = if (prefs.liveNotificationEnabled) "ON — Pinned (+ elapsed / - last hour)" else "OFF — Tap to enable always-on status bar"
+            textSize = 12f; setTextColor(p.textSecondary); setPadding(0, dp(2), dp(8), 0)
+        })
+        val liveSw = SwitchCompat(this).apply {
+            isChecked = prefs.liveNotificationEnabled
+            setOnCheckedChangeListener { _, chk ->
+                prefs.liveNotificationEnabled = chk
+                LiveWaqtService.sync(this@MainActivity)
+                Toast.makeText(
+                    this@MainActivity,
+                    if (chk) "Live Namaz Notification ON" else "Live Namaz Notification OFF",
+                    Toast.LENGTH_SHORT
+                ).show()
+                rebuildOpenOverlaysForTheme()
+            }
+        }
+        liveRow.addView(liveCol)
+        liveRow.addView(liveSw)
+        liveRow.setOnClickListener { liveSw.toggle() }
+        grp.addView(liveRow)
         grp.addView(makeDivider())
 
         val bgUnrestricted = isBatteryUnrestricted()

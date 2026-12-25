@@ -33,16 +33,17 @@ jobs:
       - name: Accept Android SDK Licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
 
-      - name: Decode Permanent Release Keystore
+      - name: Decode & Verify Permanent Release Keystore
         env:
           HIKMAH_KEYSTORE_B64: ${{ secrets.HIKMAH_KEYSTORE_B64 }}
+          HIKMAH_KEYSTORE_PASS: ${{ secrets.HIKMAH_KEYSTORE_PASS }}
         run: |
           if [ -z "$HIKMAH_KEYSTORE_B64" ]; then
-            echo "::error::HIKMAH_KEYSTORE_B64 secret is missing! Run fix-all-signing-and-waqt-v1.4.0.sh in Termux first."
+            echo "::error::HIKMAH_KEYSTORE_B64 secret is missing!"
             exit 1
           fi
           echo "$HIKMAH_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/hikmah-release.p12"
-          ls -lh "$RUNNER_TEMP/hikmah-release.p12"
+          keytool -list -keystore "$RUNNER_TEMP/hikmah-release.p12" -storetype PKCS12 -storepass "$HIKMAH_KEYSTORE_PASS"
 
       - name: Build Permanently Signed Release APKs (Store + Paint + Waqt)
         env:
@@ -66,16 +67,16 @@ jobs:
           name: hikmah-ecosystem-signed-apks
           path: dist/*.apk
 
-      - name: Publish to GitHub Release (v1.4.0)
+      - name: Publish to GitHub Release (v1.5.0)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.4.0
-          name: Hikmah Ecosystem Permanent Signed Release (v1.4.0)
+          tag_name: v1.5.0
+          name: Hikmah Ecosystem Final Signed Release (v1.5.0)
           body: |
-            ### Official Permanently Signed Release (v1.4.0)
-            - **Consistent Signing Key:** All future updates & Hikmah Store self-updates install seamlessly in-place with zero uninstall needed!
+            ### Official Final Permanently Signed Release (v1.5.0)
+            - **Consistent Signing Key:** Seamless 1-tap updates & Hikmah Store self-updates forever!
             - **Hikmah Store v1.3.0** (`hikmahstore-android.apk`)
-            - **Hikmah Waqt v1.0.1** (`hikmah-waqt.apk`) — Fixed Masjid HTTP 504 + First-launch Background/Unrestricted Battery popup
+            - **Hikmah Waqt v1.1.0** (`hikmah-waqt.apk`) — Always-On Live Namaz Notification (+ elapsed / - last hour), Fixed Sunni Masjid Finder, Background/Battery Setup Popup
             - **Paint v1.0.1** (`hikmah-paint.apk`)
           files: |
             dist/hikmahstore-android.apk
