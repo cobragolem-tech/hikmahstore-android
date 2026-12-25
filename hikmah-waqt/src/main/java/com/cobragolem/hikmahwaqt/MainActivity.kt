@@ -20,10 +20,12 @@ import android.net.Uri
 import android.os.*
 import android.provider.Settings
 import android.text.Editable
+import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
@@ -44,7 +46,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private companion object {
-        const val APP_VERSION = "1.1.0"
+        const val APP_VERSION = "1.2.0"
         const val REPO_URL = "https://github.com/cobragolem-tech/hikmahstore-android"
         const val WEB_URL = "https://cobragolem.in"
     }
@@ -62,30 +64,31 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var backCallback: OnBackPressedCallback? = null
 
     private var activeTab = 0 // 0=Waqt, 1=Masjid, 2=Tasbih, 3=Qibla
+    private var dayOffset = 0 // 0=Today, -1=Yesterday, +1=Tomorrow (auto-resets to 0 on resume!)
     private var todayTimes: DailyPrayerTimes? = null
+    private var displayTimes: DailyPrayerTimes? = null
+    private var pendingGpsMasjidLaunch = false
 
     /* Live Home UI refs updated every second without tearing down layout */
     private var skyView: MasjidSkyView? = null
-    private var tvCurrentTitle: TextView? = null
+    private var tvEndLabel: TextView? = null
     private var tvCurrentEnds: TextView? = null
-    private var tvNextTitle: TextView? = null
+    private var tvNextStartLabel: TextView? = null
     private var tvNextStarts: TextView? = null
+    private var tvLiveClock: TextView? = null
+    private var tvHeroActiveName: TextView? = null
+    private var tvHeroActiveTime: TextView? = null
+    private var tvHeroNextLine: TextView? = null
     private var tvMakroohBanner: TextView? = null
     private var lastSkyUpdateMin = -1
 
     /* Tasbih state */
-    private var tasbihMode = 0 // 0 = Panj Ganj-e-Qadriya, 1 = General Tasbih
+    private var tasbihMode = 0 // 0 = Panj Ganj-e-Qadriya, 1 = General Tasbih (default empty "none")
     private var selectedPanjSlot: PrayerSlot? = null
-    private var selectedGenIdx = 0
     private var duroodExpanded = false
     private var tvTasbihCount: TextView? = null
     private var tvTasbihTarget: TextView? = null
     private var tvTasbihTotal: TextView? = null
-
-    /* Masjid Finder state */
-    private var nearbyMasjids: List<NearbyMasjid>? = null
-    private var masjidError: String? = null
-    private var masjidLoading = false
 
     /* Qibla Compass Sensors */
     private var sensorManager: SensorManager? = null
@@ -113,7 +116,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val ok = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
                  grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (ok) performOneShotGpsFetch()
-        else Toast.makeText(this, "Location permission denied — use offline city search", Toast.LENGTH_LONG).show()
+        else { pendingGpsMasjidLaunch = false; Toast.makeText(this, "Location permission denied — use offline city search", Toast.LENGTH_LONG).show() }
     }
 
     private val notifPermLauncher = registerForActivityResult(
@@ -204,9 +207,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
+        /* Always reset temporary day browsing back to Today when returning to app */
+        val wasOffset = (dayOffset != 0)
+        dayOffset = 0
         recalcTimes()
         PrayerAlarmScheduler.scheduleAllForToday(this)
         LiveWaqtService.sync(this)
+        if (wasOffset && activeTab == 0 && overlayViews.isEmpty()) {
+            renderActiveTab()
+        }
         if (overlayTags.isNotEmpty()) rebuildOpenOverlaysForTheme()
         tickerHandler.removeCallbacks(tickerRunnable)
         tickerHandler.post(tickerRunnable)
@@ -231,10 +240,26 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun recalcTimes() {
+        val now = Calendar.getInstance()
         todayTimes = PrayerTimeEngine.calculateForDate(
-            Calendar.getInstance(),
-            prefs.lat, prefs.lng, prefs.fiqh, prefs.calcMethod, prefs.allOffsets()
+            now, prefs.lat, prefs.lng, prefs.fiqh, prefs.calcMethod, prefs.allOffsets()
         )
+        displayTimes = if (dayOffset == 0) {
+            todayTimes
+        } else {
+            val cal = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, dayOffset) }
+            PrayerTimeEngine.calculateForDate(
+                cal, prefs.lat, prefs.lng, prefs.fiqh, prefs.calcMethod, prefs.allOffsets()
+            )
+        }
+    }
+
+    private fun shiftDay(delta: Int) {
+        val next = (dayOffset + delta).coerceIn(-30, 30)
+        if (next == dayOffset) return
+        dayOffset = next
+        recalcTimes()
+        renderActiveTab()
     }
 
     private fun vibratePulse(longPulse: Boolean = false) {
@@ -244,14 +269,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val vib = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val effect = if (longPulse) {
-                    VibrationEffect.createWaveform(longArrayOf(0, 45, 70, 65), -1)
+                    VibrationEffect.createWaveform(longArrayOf(0, 90, 75, 110, 75, 120), -1)
                 } else {
                     VibrationEffect.createOneShot(22L, VibrationEffect.DEFAULT_AMPLITUDE)
                 }
                 vib.vibrate(effect)
             } else {
                 @Suppress("DEPRECATION")
-                vib.vibrate(if (longPulse) 80L else 22L)
+                vib.vibrate(if (longPulse) 260L else 22L)
             }
         } catch (_: Exception) {}
     }
@@ -552,8 +577,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun renderActiveTab() {
-        skyView = null; tvCurrentTitle = null; tvCurrentEnds = null
-        tvNextTitle = null; tvNextStarts = null; tvMakroohBanner = null
+        skyView = null; tvEndLabel = null; tvCurrentEnds = null
+        tvNextStartLabel = null; tvNextStarts = null; tvLiveClock = null
+        tvHeroActiveName = null; tvHeroActiveTime = null; tvHeroNextLine = null
+        tvMakroohBanner = null
         tvTasbihCount = null; tvTasbihTarget = null; tvTasbihTotal = null
         qiblaCompassView = null; tvQiblaStatus = null; tvQiblaAccuracy = null
 
@@ -567,15 +594,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         updateLiveTick()
     }
 
-    /* ==================== TAB 0: WAQT HOME (LIVE SKY + DUAL COUNTDOWN + ALL TIMINGS) ==================== */
+    /* ==================== TAB 0: WAQT HOME (NEW HERO SPLIT + SWIPE DATE BROWSE) ==================== */
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun buildWaqtHomeTab(): View {
         val p = pal()
-        val times = todayTimes ?: return View(this)
+        val viewingToday = (dayOffset == 0)
+        val times = (if (viewingToday) todayTimes else displayTimes) ?: return View(this)
         val now = Calendar.getInstance()
-        val hijri = PrayerTimeEngine.getHijriDate(now, prefs.hijriAdjust)
-        val status = PrayerTimeEngine.getLiveStatus(now, times)
-        val gregStr = SimpleDateFormat("EEE, dd MMM yyyy", Locale.US).format(now.time)
+        val targetCal = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, dayOffset) }
+        val hijri = PrayerTimeEngine.getHijriDate(targetCal, prefs.hijriAdjust)
+        val status = PrayerTimeEngine.getLiveStatus(now, todayTimes ?: times)
+        val gregStr = SimpleDateFormat("EEE, dd MMM yyyy", Locale.US).format(targetCal.time)
+        val clockStr = SimpleDateFormat("hh:mm:ss a", Locale.US).format(now.time)
 
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         val body = LinearLayout(this).apply {
@@ -585,7 +616,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         /* 1. LIVE 2.5D MASJID + GARDEN + REAL-TIME SUN/MOON HERO CARD */
         val heroFrame = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(212)).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(232)).apply {
                 setMargins(0, 0, 0, dp(12))
             }
         }
@@ -594,20 +625,23 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
             )
         }
-        sky.updateSky(now.get(Calendar.HOUR_OF_DAY) * 60f + now.get(Calendar.MINUTE), times)
+        sky.updateSky(now.get(Calendar.HOUR_OF_DAY) * 60f + now.get(Calendar.MINUTE), todayTimes ?: times)
         skyView = sky
         heroFrame.addView(sky)
 
         val heroOverlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setPadding(dp(14), dp(13), dp(14), dp(12))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
             )
         }
 
-        /* Dual Countdown Row: Left = Current Ends In | Right = Next Namaz Starts In */
-        val dualRow = LinearLayout(this).apply {
+        /* Top Split Row:
+         *  LEFT (Up/Down): Ends In (Top) + Next Starts In (Bottom) + Live Clock
+         *  RIGHT: Big Current Prayer Name + Current Time + Small Next Prayer Name & Time
+         */
+        val splitRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.TOP
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -615,83 +649,227 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val leftCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f)
         }
-        val curT = TextView(this).apply {
-            text = "${status.currentTitle} ends in"
-            textSize = 11.5f
-            setTextColor(Color.parseColor("#D1FAE5"))
+        if (viewingToday) {
+            val endLbl = TextView(this).apply {
+                text = "${status.currentTitle} ends in"
+                textSize = 11f
+                setTextColor(Color.parseColor("#D1FAE5"))
+            }
+            val endVal = TextView(this).apply {
+                text = PrayerTimeEngine.formatCountdown(status.currentEndsInSec)
+                textSize = 18.5f
+                includeFontPadding = false
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                setPadding(0, dp(1), 0, dp(6))
+            }
+            val nxtLbl = TextView(this).apply {
+                text = "${status.nextTitle} starts in"
+                textSize = 10.5f
+                setTextColor(Color.parseColor("#A7F3D0"))
+            }
+            val nxtVal = TextView(this).apply {
+                text = PrayerTimeEngine.formatCountdown(status.nextStartsInSec)
+                textSize = 15.5f
+                includeFontPadding = false
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#86EFAC"))
+                setPadding(0, dp(1), 0, dp(6))
+            }
+            val clkTv = TextView(this).apply {
+                text = clockStr
+                textSize = 11f
+                includeFontPadding = false
+                setTextColor(Color.parseColor("#E2E8F0"))
+            }
+            tvEndLabel = endLbl
+            tvCurrentEnds = endVal
+            tvNextStartLabel = nxtLbl
+            tvNextStarts = nxtVal
+            tvLiveClock = clkTv
+            leftCol.addView(endLbl)
+            leftCol.addView(endVal)
+            leftCol.addView(nxtLbl)
+            leftCol.addView(nxtVal)
+            leftCol.addView(clkTv)
+        } else {
+            val dayBadgeText = when (dayOffset) {
+                -1 -> "Yesterday (-1 Day)"
+                1 -> "Tomorrow (+1 Day)"
+                else -> if (dayOffset > 0) "+$dayOffset Days Ahead" else "$dayOffset Days Ago"
+            }
+            leftCol.addView(TextView(this).apply {
+                text = "TEMPORARY PREVIEW"
+                textSize = 10f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#FDE68A"))
+            })
+            leftCol.addView(TextView(this).apply {
+                text = dayBadgeText
+                textSize = 16.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                setPadding(0, dp(2), 0, dp(10))
+            })
+            leftCol.addView(TextView(this).apply {
+                text = "↺ Today"
+                textSize = 12f
+                includeFontPadding = false
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#052E16"))
+                background = WaqtTheme.roundedBox(Color.parseColor("#34D399"), dp(16).toFloat())
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+                setOnClickListener {
+                    dayOffset = 0
+                    recalcTimes()
+                    renderActiveTab()
+                }
+            })
         }
-        val curCountdown = TextView(this).apply {
-            text = PrayerTimeEngine.formatCountdown(status.currentEndsInSec)
-            textSize = 21f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-        }
-        tvCurrentTitle = curT
-        tvCurrentEnds = curCountdown
-        leftCol.addView(curT)
-        leftCol.addView(curCountdown)
 
         val rightCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f)
         }
-        val nxtT = TextView(this).apply {
-            text = "Next: ${status.nextTitle} in"
-            textSize = 11.5f
+        val activeNameTv = TextView(this).apply {
+            text = if (viewingToday) status.currentTitle else SimpleDateFormat("dd MMM", Locale.US).format(targetCal.time)
+            textSize = 24f
+            includeFontPadding = false
             gravity = Gravity.END
-            setTextColor(Color.parseColor("#A7F3D0"))
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
         }
-        val nxtCountdown = TextView(this).apply {
-            text = PrayerTimeEngine.formatCountdown(status.nextStartsInSec)
-            textSize = 21f
+        val activeTimeTv = TextView(this).apply {
+            text = if (viewingToday) PrayerTimeEngine.formatMinutes12h(status.currentStartMin)
+                   else SimpleDateFormat("EEEE", Locale.US).format(targetCal.time)
+            textSize = 14f
+            gravity = Gravity.END
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#D1FAE5"))
+            setPadding(0, dp(3), 0, dp(8))
+        }
+        val nextInfoTv = TextView(this).apply {
+            text = if (viewingToday) "Next: ${status.nextTitle} • ${PrayerTimeEngine.formatMinutes12h(status.nextStartMin)}"
+                   else "Fajr ${PrayerTimeEngine.formatMinutes12h(times.fajrMin)}"
+            textSize = 11.5f
             gravity = Gravity.END
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#86EFAC"))
         }
-        tvNextTitle = nxtT
-        tvNextStarts = nxtCountdown
-        rightCol.addView(nxtT)
-        rightCol.addView(nxtCountdown)
+        tvHeroActiveName = activeNameTv
+        tvHeroActiveTime = activeTimeTv
+        tvHeroNextLine = nextInfoTv
+        rightCol.addView(activeNameTv)
+        rightCol.addView(activeTimeTv)
+        rightCol.addView(nextInfoTv)
 
-        dualRow.addView(leftCol)
-        dualRow.addView(rightCol)
-        heroOverlay.addView(dualRow)
+        splitRow.addView(leftCol)
+        splitRow.addView(rightCol)
+        heroOverlay.addView(splitRow)
 
-        /* Bottom Hero Info: Arabic Day Name + Hijri Date & Month (Tap -> Hijri Adjust!) + Sehri/Iftar */
+        /* Bottom Hijri Date Bar with Left (‹) / Right (›) Buttons + Swipe Left/Right Gesture! */
         val dateBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = WaqtTheme.roundedBox(Color.argb(125, 10, 26, 18), dp(12).toFloat())
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            setOnClickListener { showHijriAdjustDialog() }
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = WaqtTheme.roundedBox(Color.argb(135, 10, 26, 18), dp(14).toFloat())
+            setPadding(dp(4), dp(6), dp(4), dp(6))
         }
-        dateBox.addView(TextView(this).apply {
-            text = "${hijri.arabicDayName} (${hijri.urduDayName}) • ${hijri.day} ${hijri.monthName} ${hijri.year} AH  ▾"
-            textSize = 12.5f
+
+        val btnPrevDay = TextView(this).apply {
+            text = "‹"
+            textSize = 22f
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = WaqtTheme.roundedBox(Color.argb(65, 255, 255, 255), dp(14).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(36))
+            setOnClickListener { shiftDay(-1) }
+        }
+
+        val dateCenter = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        dateCenter.addView(TextView(this).apply {
+            text = "${hijri.arabicDayName} (${hijri.urduDayName}) • ${hijri.day} ${hijri.monthName} ${hijri.year} AH"
+            textSize = 11.5f
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
         })
-        dateBox.addView(TextView(this).apply {
-            text = "$gregStr  •  Sehri Ends ${PrayerTimeEngine.formatMinutes12h(times.sehriEndMin)}  •  Iftar ${PrayerTimeEngine.formatMinutes12h(times.maghribMin)}"
-            textSize = 10.5f
+        dateCenter.addView(TextView(this).apply {
+            text = "$gregStr • Sehri ${PrayerTimeEngine.formatMinutes12h(times.sehriEndMin)} • Iftar ${PrayerTimeEngine.formatMinutes12h(times.maghribMin)}"
+            textSize = 10f
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             setTextColor(Color.parseColor("#D1FAE5"))
             setPadding(0, dp(2), 0, 0)
         })
+
+        /* Swipe Left -> Next Day (+1) | Swipe Right -> Prev Day (-1) | Tap -> Hijri Moon Sighting Adjust */
+        var downX = 0f
+        var downY = 0f
+        dateCenter.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.x; downY = ev.y
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val dx = ev.x - downX
+                    val dy = ev.y - downY
+                    if (abs(dx) > dp(34) && abs(dx) > abs(dy)) {
+                        if (dx < 0f) shiftDay(1) else shiftDay(-1)
+                    } else if (abs(dx) < dp(12) && abs(dy) < dp(12)) {
+                        showHijriAdjustDialog()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        val btnNextDay = TextView(this).apply {
+            text = "›"
+            textSize = 22f
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = WaqtTheme.roundedBox(Color.argb(65, 255, 255, 255), dp(14).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(36))
+            setOnClickListener { shiftDay(1) }
+        }
+
+        dateBox.addView(btnPrevDay)
+        dateBox.addView(dateCenter)
+        dateBox.addView(btnNextDay)
         heroOverlay.addView(dateBox)
+
         heroFrame.addView(heroOverlay)
         body.addView(heroFrame)
 
-        /* Live Makrooh Warning Banner (Only visible during the 3 Mamnu Auqat!) */
+        /* Live Makrooh Warning Banner (Only visible on Today during the 3 Mamnu Auqat!) */
         val warnTv = TextView(this).apply {
-            text = status.makroohWarning ?: ""
+            text = if (viewingToday) (status.makroohWarning ?: "") else ""
             textSize = 12f
             setTypeface(null, Typeface.BOLD)
             setTextColor(p.warnText)
             background = WaqtTheme.roundedBox(p.warnBg, dp(12).toFloat())
             setPadding(dp(14), dp(10), dp(14), dp(10))
-            visibility = if (status.makroohWarning != null) View.VISIBLE else View.GONE
+            visibility = if (viewingToday && status.makroohWarning != null) View.VISIBLE else View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(10)) }
@@ -699,8 +877,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         tvMakroohBanner = warnTv
         body.addView(warnTv)
 
-        /* 2. FIVE FARZ NAMAZ CARD (Asr Tap -> Fiqh Switcher, Bell Tap -> Alarm Toggle!) */
-        body.addView(makeSectionHeading("Farz Namaz Timings  (${prefs.fiqh.label})"))
+        /* 2. FIVE FARZ NAMAZ CARD */
+        val hdrTitle = if (viewingToday) "Farz Namaz Timings  (${prefs.fiqh.label})"
+                       else "Farz Namaz — ${SimpleDateFormat("dd MMM", Locale.US).format(targetCal.time)} (${prefs.fiqh.label})"
+        body.addView(makeSectionHeading(hdrTitle))
         val farzCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
@@ -715,7 +895,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         )
 
         farzRows.forEachIndexed { i, (slot, minVal, sub) ->
-            val isActive = (status.activeFarz == slot)
+            val isActive = viewingToday && (status.activeFarz == slot)
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -778,7 +958,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         body.addView(farzCard)
 
-        /* 3. NAFL NAMAZ TIMINGS (Ishraq, Chasht, Awwabin, Tahajjud) */
+        /* 3. NAFL NAMAZ TIMINGS */
         body.addView(makeSectionHeading("Nafl Namaz Timings"))
         val naflCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -796,7 +976,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         body.addView(naflCard)
 
-        /* 4. 3 MAMNU / MAKROOH-E-TAHRIMI AUQAT (NAMAZ NA PADHEIN) */
+        /* 4. 3 MAMNU / MAKROOH-E-TAHRIMI AUQAT */
         body.addView(makeSectionHeading("Mamnu (Makrooh) Auqat — Namaz Na Padhein"))
         val makCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -856,16 +1036,24 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val times = todayTimes ?: return
         val now = Calendar.getInstance()
         val st = PrayerTimeEngine.getLiveStatus(now, times)
-        tvCurrentTitle?.text = "${st.currentTitle} ends in"
-        tvCurrentEnds?.text = PrayerTimeEngine.formatCountdown(st.currentEndsInSec)
-        tvNextTitle?.text = "Next: ${st.nextTitle} in"
-        tvNextStarts?.text = PrayerTimeEngine.formatCountdown(st.nextStartsInSec)
-        tvMakroohBanner?.let {
-            if (st.makroohWarning != null) {
-                it.text = st.makroohWarning
-                it.visibility = View.VISIBLE
-            } else {
-                it.visibility = View.GONE
+
+        if (dayOffset == 0) {
+            tvEndLabel?.text = "${st.currentTitle} ends in"
+            tvCurrentEnds?.text = PrayerTimeEngine.formatCountdown(st.currentEndsInSec)
+            tvNextStartLabel?.text = "${st.nextTitle} starts in"
+            tvNextStarts?.text = PrayerTimeEngine.formatCountdown(st.nextStartsInSec)
+            tvLiveClock?.text = SimpleDateFormat("hh:mm:ss a", Locale.US).format(now.time)
+            tvHeroActiveName?.text = st.currentTitle
+            tvHeroActiveTime?.text = PrayerTimeEngine.formatMinutes12h(st.currentStartMin)
+            tvHeroNextLine?.text = "Next: ${st.nextTitle} • ${PrayerTimeEngine.formatMinutes12h(st.nextStartMin)}"
+
+            tvMakroohBanner?.let {
+                if (st.makroohWarning != null) {
+                    it.text = st.makroohWarning
+                    it.visibility = View.VISIBLE
+                } else {
+                    it.visibility = View.GONE
+                }
             }
         }
         val minNow = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
@@ -875,139 +1063,130 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    /* ==================== TAB 1: NEARBY SUNNI MASJID & MADRASA FINDER ==================== */
+    /* ==================== TAB 1: CLEAN NEARBY SUNNI MASJID FINDER (DIRECT GOOGLE MAPS!) ==================== */
 
-    private fun triggerMasjidSearch() {
-        if (masjidLoading) return
-        masjidLoading = true
-        masjidError = null
-        if (activeTab == 1) renderActiveTab()
-        val lat = prefs.lat
-        val lng = prefs.lng
-        Thread {
-            val res = MasjidFinder.fetchNearbySunniMasjids(lat, lng, 7000)
-            runOnUiThread {
-                masjidLoading = false
-                res.onSuccess { list ->
-                    nearbyMasjids = list
-                    masjidError = null
-                }.onFailure { err ->
-                    masjidError = err.message ?: "Internet connection required"
-                }
-                if (activeTab == 1) renderActiveTab()
-            }
-        }.start()
+    private fun launchSunniMasjidOnGoogleMaps(useCityQuery: Boolean) {
+        val query = if (useCityQuery && prefs.cityName.isNotBlank() && prefs.cityName != "My Location") {
+            "${prefs.cityName} Sunni Masjid"
+        } else {
+            "Sunni Masjid near me"
+        }
+        val encoded = Uri.encode(query)
+        val geoUri = "geo:${prefs.lat},${prefs.lng}?q=$encoded"
+        val webUrl = "https://www.google.com/maps/search/?api=1&query=$encoded"
+        openMapQuery(geoUri, webUrl)
     }
 
     private fun buildMasjidTab(): View {
         val p = pal()
-        if (nearbyMasjids == null && !masjidLoading && masjidError == null) {
-            triggerMasjidSearch()
+        val root = FrameLayout(this).apply {
+            setPadding(dp(20), dp(20), dp(20), dp(24))
         }
 
-        val scroll = ScrollView(this)
-        val body = LinearLayout(this).apply {
+        val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(8), dp(14), dp(26))
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = WaqtTheme.roundedBox(p.surface, dp(24).toFloat(), p.divider, dp(1))
+            setPadding(dp(22), dp(28), dp(22), dp(24))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
         }
 
-        /* Header Info + Strict Sunni Filter Badge */
-        val hdrCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
-            setPadding(dp(14), dp(13), dp(14), dp(13))
+        /* Crisp Emerald Masjid Emblem */
+        val iconCircle = FrameLayout(this).apply {
+            background = WaqtTheme.roundedBox(p.activeRowBg, dp(38).toFloat(), p.accent, dp(2))
+            layoutParams = LinearLayout.LayoutParams(dp(76), dp(76)).apply {
+                setMargins(0, 0, 0, dp(18))
+            }
         }
-        val topRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        topRow.addView(TextView(this).apply {
-            text = "Nearby Sunni Masjids"
-            textSize = 16.5f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        iconCircle.addView(WaqtIconView(this, WaqtIconType.MASJID, p.accent, filled = true).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(38), dp(38), Gravity.CENTER)
         })
-        topRow.addView(makeActionPill("Refresh", filled = false) { triggerMasjidSearch() })
-        hdrCard.addView(topRow)
+        card.addView(iconCircle)
 
-        hdrCard.addView(TextView(this).apply {
-            text = "Strict Filter ON: Sirf 'Sunni' naam wali Masjids & Madaris (${prefs.cityName} ke 7 km ke andar). Naye ilaqe mein local tasdeeq zaroor karein."
-            textSize = 11.5f; setTextColor(p.textSecondary); setPadding(0, dp(6), 0, dp(10))
+        card.addView(TextView(this).apply {
+            text = "Find Nearby Sunni Masjid"
+            textSize = 20f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(p.textPrimary)
+            gravity = Gravity.CENTER
         })
 
-        hdrCard.addView(makeActionPill("Search 'Sunni Masjid' on Google Maps", filled = true) {
-            openMapQuery("geo:${prefs.lat},${prefs.lng}?q=" + Uri.encode("Sunni Masjid"),
-                         "https://www.google.com/maps/search/Sunni+Masjid/@${prefs.lat},${prefs.lng},14z")
+        card.addView(TextView(this).apply {
+            text = "Saved Location: ${prefs.cityName}\nGoogle Maps par seedha '${prefs.cityName} Sunni Masjid' aur directions khulega — fast & accurate."
+            textSize = 13f
+            setTextColor(p.textSecondary)
+            gravity = Gravity.CENTER
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(dp(4), dp(8), dp(4), dp(22))
         })
-        body.addView(hdrCard)
 
-        when {
-            masjidLoading -> {
-                val pb = ProgressBar(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
-                        gravity = Gravity.CENTER_HORIZONTAL; setMargins(0, dp(32), 0, dp(10))
-                    }
-                }
-                body.addView(pb)
-                body.addView(makeEmptyMsg("Searching nearby Sunni Masjids & Madaris..."))
-            }
-            masjidError != null -> {
-                body.addView(makeEmptyMsg("Could not fetch map list: $masjidError\nUpar Google Maps button se direct check kar sakte hain."))
-            }
-            nearbyMasjids.isNullOrEmpty() -> {
-                body.addView(makeEmptyMsg("7 km ke andar 'Sunni' naam se tagged Masjid map data mein nahi mili.\nUpar 'Search Sunni Masjid on Google Maps' button tap karein."))
-            }
-            else -> {
-                body.addView(makeSectionHeading("Found ${nearbyMasjids!!.size} Places"))
-                val listCard = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
-                }
-                nearbyMasjids!!.forEachIndexed { i, m ->
-                    val row = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(14), dp(12), dp(14), dp(12))
-                        setOnClickListener {
-                            openMapQuery("geo:${m.lat},${m.lng}?q=${m.lat},${m.lng}(" + Uri.encode(m.name) + ")", "https://www.google.com/maps/search/?api=1&query=${m.lat},${m.lng}")
-                        }
-                    }
-                    val col = LinearLayout(this).apply {
-                        orientation = LinearLayout.VERTICAL
-                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    }
-                    col.addView(TextView(this).apply {
-                        text = m.name
-                        textSize = 14.5f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
-                    })
-                    col.addView(TextView(this).apply {
-                        val kind = if (m.isMadrasa) "Sunni Madrasa" else "Sunni Masjid"
-                        text = String.format(Locale.US, "%s • %.1f km • %s", kind, m.distanceKm, m.address)
-                        textSize = 11.5f; setTextColor(p.textSecondary); setPadding(0, dp(2), dp(8), 0)
-                    })
-                    row.addView(col)
-                    row.addView(makeActionPill("Go", filled = false) {
-                        openMapQuery("geo:${m.lat},${m.lng}?q=${m.lat},${m.lng}(" + Uri.encode(m.name) + ")", "https://www.google.com/maps/search/?api=1&query=${m.lat},${m.lng}")
-                    })
-                    listCard.addView(row)
-                    if (i < nearbyMasjids!!.lastIndex) listCard.addView(makeDivider())
-                }
-                body.addView(listCard)
-            }
-        }
+        /* Primary Button: Search Saved City + "Sunni Masjid" directly on Google Maps */
+        card.addView(TextView(this).apply {
+            text = "Find Sunni Masjid (${prefs.cityName})"
+            textSize = 14.5f
+            includeFontPadding = false
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(p.primaryBtnText)
+            background = WaqtTheme.roundedBox(p.primaryBtnBg, dp(22).toFloat())
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(10)) }
+            setOnClickListener { launchSunniMasjidOnGoogleMaps(useCityQuery = true) }
+        })
 
-        scroll.addView(body)
-        return scroll
+        /* Secondary Button: Live GPS + "Sunni Masjid near me" */
+        card.addView(TextView(this).apply {
+            text = "Use Live GPS → Sunni Masjid Near Me"
+            textSize = 13.5f
+            includeFontPadding = false
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(p.accent)
+            background = WaqtTheme.roundedBox(Color.TRANSPARENT, dp(22).toFloat(), p.outlineStroke, dp(1))
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                pendingGpsMasjidLaunch = true
+                requestGpsOnce()
+            }
+        })
+
+        card.addView(TextView(this).apply {
+            text = "Note: Naye ilaqe mein namaz se pehle local tasdeeq zaroor karein."
+            textSize = 11.5f
+            setTextColor(p.textSecondary)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, 0)
+        })
+
+        root.addView(card)
+        return root
     }
 
-    /* ==================== TAB 2: TASBIH (PANJ GANJ-E-QADRIYA + GENERAL + FATIHA SHORTCUT) ==================== */
+    /* ==================== TAB 2: TASBIH (PANJ GANJ + EMPTY GENERAL TASBIH + CUSTOM PRESETS + HARD STOP) ==================== */
+
+    private fun resolveSelectedGeneralZikr(): GeneralZikr? {
+        val id = prefs.selectedGeneralZikrId
+        if (id == "none") return null
+        val all = prefs.getCustomZikrs() + WaqtData.GENERAL_ZIKR
+        return all.firstOrNull { it.id == id }
+    }
 
     private fun currentTasbihIdAndTarget(): Pair<String, Int> {
         return if (tasbihMode == 0) {
             val slot = resolveActivePanjSlot()
             "panj_${slot.key}" to 100
         } else {
-            val g = WaqtData.GENERAL_ZIKR[selectedGenIdx]
-            "gen_$selectedGenIdx" to g.target
+            val z = resolveSelectedGeneralZikr()
+            if (z == null) "gen_free" to 0 else "gen_${z.id}" to z.target
         }
     }
 
@@ -1019,18 +1198,32 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun incrementCurrentTasbih() {
         val (id, target) = currentTasbihIdAndTarget()
-        val next = prefs.getTasbihCount(id) + 1
+        val cur = prefs.getTasbihCount(id)
+
+        /* HARD STOP AT TARGET: Cannot exceed preset target + strong vibration! */
+        if (target > 0 && cur >= target) {
+            vibratePulse(longPulse = true)
+            Toast.makeText(this, "Target ($target) mukammal ho chuka hai! Reset dabakar dobara shuru karein.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val next = cur + 1
         prefs.setTasbihCount(id, next)
         prefs.totalTasbihLifetime = prefs.totalTasbihLifetime + 1
 
-        if (next == target) {
+        if (target > 0 && next == target) {
             vibratePulse(longPulse = true)
-            Toast.makeText(this, "MashaAllah! $target complete — Aakhir mein 11 baar Durood-e-Ghausia padhein", Toast.LENGTH_LONG).show()
+            val msg = if (tasbihMode == 0) {
+                "MashaAllah! 100 complete — Aakhir mein 11 baar Durood-e-Ghausia padhein"
+            } else {
+                "MashaAllah! Target ($target) complete!"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         } else {
             vibratePulse(longPulse = false)
         }
         tvTasbihCount?.text = next.toString()
-        tvTasbihTarget?.text = "$next / $target"
+        tvTasbihTarget?.text = if (target > 0) "$next / $target" else "Free Counter"
         tvTasbihTotal?.text = "Total Zikr: ${prefs.totalTasbihLifetime}"
     }
 
@@ -1039,7 +1232,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val scroll = ScrollView(this)
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(8), dp(14), dp(26))
+            setPadding(dp(14), dp(8), dp(14), dp(28))
         }
 
         /* 1. Mode Switch: Panj Ganj-e-Qadriya | General Tasbih */
@@ -1065,7 +1258,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         modeRow.addView(makeSeg("General Tasbih", 1))
         body.addView(modeRow)
 
-        /* 2. Awwal o Aakhir Durood-e-Ghausia Banner (Tap to read full Arabic + Hinglish) */
+        /* 2. Panj Ganj Header (Only in Panj Ganj Mode) */
         if (tasbihMode == 0) {
             val durCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1093,7 +1286,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
             body.addView(durCard)
 
-            /* 5 Prayer Chips (Auto-highlighted for current Namaz!) */
             val activeSlot = resolveActivePanjSlot()
             val chipScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
             val chipRow = LinearLayout(this).apply {
@@ -1120,78 +1312,62 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
             chipScroll.addView(chipRow)
             body.addView(chipScroll)
-        } else {
-            val chipScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-            val chipRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(10), 0, dp(8))
-            }
-            WaqtData.GENERAL_ZIKR.forEachIndexed { i, z ->
-                val sel = (i == selectedGenIdx)
-                chipRow.addView(TextView(this).apply {
-                    text = "${z.title} (${z.target})"
-                    textSize = 12f; includeFontPadding = false
-                    setTypeface(null, if (sel) Typeface.BOLD else Typeface.NORMAL)
-                    setTextColor(if (sel) p.primaryBtnText else p.textPrimary)
-                    background = WaqtTheme.roundedBox(
-                        if (sel) p.primaryBtnBg else p.surface, dp(16).toFloat(),
-                        if (sel) 0 else p.outlineStroke, if (sel) 0 else dp(1)
-                    )
-                    setPadding(dp(13), dp(7), dp(13), dp(7))
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { setMargins(0, 0, dp(7), 0) }
-                    setOnClickListener { selectedGenIdx = i; renderActiveTab() }
-                })
-            }
-            chipScroll.addView(chipRow)
-            body.addView(chipScroll)
         }
 
-        /* 3. Active Wazifa / Zikr Card + Huge Tactile Counter Button */
+        /* 3. Main Full-Focus Tasbih Counter Card */
         val (curId, target) = currentTasbihIdAndTarget()
         val curCount = prefs.getTasbihCount(curId)
-
-        val arabicText: String
-        val titleText: String
-        val meaningText: String
-        if (tasbihMode == 0) {
-            val w = WaqtData.PANJ_GANJ.first { it.slot == resolveActivePanjSlot() }
-            arabicText = w.arabic; titleText = w.translit; meaningText = w.meaning
-        } else {
-            val g = WaqtData.GENERAL_ZIKR[selectedGenIdx]
-            arabicText = g.arabic; titleText = g.title; meaningText = "Target: ${g.target} martaba"
-        }
+        val selGeneral = if (tasbihMode == 1) resolveSelectedGeneralZikr() else null
 
         val counterCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = WaqtTheme.roundedBox(p.surface, dp(20).toFloat(), p.divider, dp(1))
-            setPadding(dp(18), dp(18), dp(18), dp(18))
+            background = WaqtTheme.roundedBox(p.surface, dp(22).toFloat(), p.divider, dp(1))
+            setPadding(dp(18), dp(20), dp(18), dp(18))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, if (tasbihMode == 1) dp(12) else 0, 0, 0) }
         }
-        counterCard.addView(TextView(this).apply {
-            text = arabicText
-            textSize = if (arabicText.length > 40) 17f else 28f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(p.accent)
-            gravity = Gravity.CENTER
-        })
-        counterCard.addView(TextView(this).apply {
-            text = titleText
-            textSize = 16.5f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
-            gravity = Gravity.CENTER; setPadding(0, dp(6), 0, dp(2))
-        })
-        counterCard.addView(TextView(this).apply {
-            text = meaningText
-            textSize = 12f; setTextColor(p.textSecondary); gravity = Gravity.CENTER
-        })
 
-        /* Big Tap Circle */
+        if (tasbihMode == 0) {
+            val w = WaqtData.PANJ_GANJ.first { it.slot == resolveActivePanjSlot() }
+            counterCard.addView(TextView(this).apply {
+                text = w.arabic; textSize = 28f; setTypeface(null, Typeface.BOLD)
+                setTextColor(p.accent); gravity = Gravity.CENTER
+            })
+            counterCard.addView(TextView(this).apply {
+                text = w.translit; textSize = 16.5f; setTypeface(null, Typeface.BOLD)
+                setTextColor(p.textPrimary); gravity = Gravity.CENTER; setPadding(0, dp(6), 0, dp(2))
+            })
+            counterCard.addView(TextView(this).apply {
+                text = w.meaning; textSize = 12f; setTextColor(p.textSecondary); gravity = Gravity.CENTER
+            })
+        } else if (selGeneral != null) {
+            if (selGeneral.arabic.isNotBlank()) {
+                counterCard.addView(TextView(this).apply {
+                    text = selGeneral.arabic
+                    textSize = if (selGeneral.arabic.length > 40) 17f else 26f
+                    setTypeface(null, Typeface.BOLD); setTextColor(p.accent); gravity = Gravity.CENTER
+                })
+            }
+            counterCard.addView(TextView(this).apply {
+                text = selGeneral.title
+                textSize = 17f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
+                gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(2))
+            })
+            counterCard.addView(TextView(this).apply {
+                text = if (selGeneral.target > 0) "Target: ${selGeneral.target} martaba (Auto-stop + Vibrate)" else "Unlimited counter"
+                textSize = 11.5f; setTextColor(p.textSecondary); gravity = Gravity.CENTER
+            })
+        }
+        /* NOTE: When tasbihMode == 1 && selGeneral == null ("none"), NOTHING is printed above — clean empty Tasbih! */
+
+        val circleDp = if (tasbihMode == 1 && selGeneral == null) 208 else 172
         val tapCircle = FrameLayout(this).apply {
-            background = WaqtTheme.roundedBox(p.activeRowBg, dp(82).toFloat(), p.accent, dp(3))
-            layoutParams = LinearLayout.LayoutParams(dp(164), dp(164)).apply {
+            background = WaqtTheme.roundedBox(p.activeRowBg, dp(circleDp / 2).toFloat(), p.accent, dp(3))
+            layoutParams = LinearLayout.LayoutParams(dp(circleDp), dp(circleDp)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                setMargins(0, dp(18), 0, dp(14))
+                setMargins(0, dp(if (tasbihMode == 1 && selGeneral == null) 22 else 16), 0, dp(20))
             }
             setOnClickListener { incrementCurrentTasbih() }
         }
@@ -1204,12 +1380,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         val cntTv = TextView(this).apply {
             text = curCount.toString()
-            textSize = 44f; includeFontPadding = false
+            textSize = if (tasbihMode == 1 && selGeneral == null) 54f else 44f
+            includeFontPadding = false
             setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
             gravity = Gravity.CENTER
         }
         val tgtTv = TextView(this).apply {
-            text = "$curCount / $target"
+            text = if (target > 0) "$curCount / $target" else "Free Counter"
             textSize = 13f; setTextColor(p.accent); gravity = Gravity.CENTER
         }
         tvTasbihCount = cntTv
@@ -1238,13 +1415,121 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         counterCard.addView(ctlRow)
 
         counterCard.addView(TextView(this).apply {
-            text = "Tip: Phone ke Volume Up/Down buttons se bhi count kar sakte hain."
+            text = "Tip: Volume Up/Down button se bhi count kar sakte hain."
             textSize = 11f; setTextColor(p.textSecondary); gravity = Gravity.CENTER
             setPadding(0, dp(10), 0, 0)
         })
         body.addView(counterCard)
 
-        /* 4. Quick Shortcut Card -> Fatiha ka Tareeqa */
+        /* 4. BELOW TASBIH: General Dua Presets List (None + Custom + Built-in) when in General Mode! */
+        if (tasbihMode == 1) {
+            val hdrRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(18), dp(2), dp(8))
+            }
+            hdrRow.addView(TextView(this).apply {
+                text = "Select Dua / Zikr Preset"
+                textSize = 15f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            hdrRow.addView(makeActionPill("+ Add Custom", filled = true) {
+                showAddCustomZikrDialog()
+            })
+            body.addView(hdrRow)
+
+            val listCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
+            }
+
+            /* Row 0: None (Empty Free Tasbih) */
+            val noneSel = (prefs.selectedGeneralZikrId == "none")
+            val noneRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                if (noneSel) setBackgroundColor(p.activeRowBg)
+                setPadding(dp(14), dp(13), dp(14), dp(13))
+                setOnClickListener {
+                    prefs.selectedGeneralZikrId = "none"
+                    renderActiveTab()
+                }
+            }
+            val nCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            nCol.addView(TextView(this).apply {
+                text = "None (Khali / Free Tasbih)"
+                textSize = 14.5f; setTypeface(null, Typeface.BOLD)
+                setTextColor(if (noneSel) p.accent else p.textPrimary)
+            })
+            nCol.addView(TextView(this).apply {
+                text = "Bina kisi dua ke apni marzi ki tasbih padhein (Unlimited)"
+                textSize = 11.5f; setTextColor(p.textSecondary)
+            })
+            noneRow.addView(nCol)
+            if (noneSel) {
+                noneRow.addView(TextView(this).apply {
+                    text = "✓"; textSize = 16f; setTypeface(null, Typeface.BOLD); setTextColor(p.accent)
+                })
+            }
+            listCard.addView(noneRow)
+
+            val allPresets = prefs.getCustomZikrs() + WaqtData.GENERAL_ZIKR
+            for (z in allPresets) {
+                listCard.addView(makeDivider())
+                val isSel = (prefs.selectedGeneralZikrId == z.id)
+                val zRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    if (isSel) setBackgroundColor(p.activeRowBg)
+                    setPadding(dp(14), dp(12), dp(12), dp(12))
+                    setOnClickListener {
+                        prefs.selectedGeneralZikrId = z.id
+                        renderActiveTab()
+                    }
+                }
+                val zCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                zCol.addView(TextView(this).apply {
+                    text = z.title + if (z.isCustom) "  ★" else ""
+                    textSize = 14.5f; setTypeface(null, Typeface.BOLD)
+                    setTextColor(if (isSel) p.accent else p.textPrimary)
+                })
+                val tLabel = if (z.target > 0) "Target: ${z.target}" else "Unlimited"
+                val subTxt = if (z.arabic.isNotBlank()) "$tLabel  •  ${z.arabic}" else tLabel
+                zCol.addView(TextView(this).apply {
+                    text = subTxt; textSize = 11.5f; maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+                    setTextColor(p.textSecondary); setPadding(0, dp(2), dp(8), 0)
+                })
+                zRow.addView(zCol)
+                if (isSel) {
+                    zRow.addView(TextView(this).apply {
+                        text = "✓"; textSize = 16f; setTypeface(null, Typeface.BOLD); setTextColor(p.accent)
+                        setPadding(dp(4), 0, dp(6), 0)
+                    })
+                }
+                if (z.isCustom) {
+                    val delBtn = FrameLayout(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+                        setOnClickListener {
+                            prefs.deleteCustomZikr(z.id)
+                            Toast.makeText(this@MainActivity, "Removed '${z.title}'", Toast.LENGTH_SHORT).show()
+                            renderActiveTab()
+                        }
+                    }
+                    delBtn.addView(WaqtIconView(this, WaqtIconType.CLOSE, p.textSecondary).apply {
+                        layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+                    })
+                    zRow.addView(delBtn)
+                }
+                listCard.addView(zRow)
+            }
+            body.addView(listCard)
+        }
+
+        /* 5. Quick Shortcut Card -> Fatiha ka Tareeqa */
         val fatihaCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1252,7 +1537,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             setPadding(dp(16), dp(14), dp(14), dp(14))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(12), 0, 0) }
+            ).apply { setMargins(0, dp(14), 0, 0) }
             setOnClickListener { pushOverlay("fatiha", "Fatiha ka Tareeqa") }
         }
         fatihaCard.addView(WaqtIconView(this, WaqtIconType.FATIHA_BOOK, p.accent).apply {
@@ -1278,6 +1563,82 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         scroll.addView(body)
         return scroll
+    }
+
+    private fun showAddCustomZikrDialog() {
+        val p = pal()
+        val cardBg = if (p.dark) p.surfaceElevated else Color.WHITE
+        val dlg = AlertDialog.Builder(this).create()
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = WaqtTheme.roundedBox(cardBg, dp(22).toFloat(), p.divider, dp(1))
+            setPadding(dp(20), dp(20), dp(20), dp(16))
+        }
+        card.addView(TextView(this).apply {
+            text = "Add Custom Dua / Zikr"
+            textSize = 18f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
+            setPadding(0, 0, 0, dp(12))
+        })
+
+        fun makeInput(hintStr: String, numeric: Boolean = false, defVal: String = ""): EditText {
+            return EditText(this).apply {
+                hint = hintStr
+                setText(defVal)
+                setHintTextColor(p.textSecondary)
+                setTextColor(p.textPrimary)
+                textSize = 14f
+                isSingleLine = true
+                if (numeric) inputType = InputType.TYPE_CLASS_NUMBER
+                background = WaqtTheme.roundedBox(p.surface, dp(12).toFloat(), p.outlineStroke, dp(1))
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, dp(10)) }
+            }
+        }
+
+        val etTitle = makeInput("Dua / Zikr Name (e.g. Ya Lateefu)")
+        val etArabic = makeInput("Arabic Text (Optional)")
+        val etTarget = makeInput("Target Count (e.g. 100, or 0 for Unlimited)", numeric = true, defVal = "100")
+        card.addView(etTitle)
+        card.addView(etArabic)
+        card.addView(etTarget)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        btnRow.addView(TextView(this).apply {
+            text = "Cancel"; textSize = 13.5f; includeFontPadding = false
+            setTypeface(null, Typeface.BOLD); setTextColor(p.textSecondary)
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+            setOnClickListener { dlg.dismiss() }
+        })
+        btnRow.addView(TextView(this).apply {
+            text = "Save Preset"; textSize = 13.5f; includeFontPadding = false
+            setTypeface(null, Typeface.BOLD); setTextColor(p.primaryBtnText)
+            background = WaqtTheme.roundedBox(p.primaryBtnBg, dp(18).toFloat())
+            setPadding(dp(18), dp(9), dp(18), dp(9))
+            setOnClickListener {
+                val nm = etTitle.text.toString().trim()
+                if (nm.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "Please enter a Dua/Zikr name", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val tgt = etTarget.text.toString().trim().toIntOrNull()?.coerceAtLeast(0) ?: 100
+                val saved = prefs.addCustomZikr(nm, etArabic.text.toString().trim(), tgt)
+                prefs.selectedGeneralZikrId = saved.id
+                dlg.dismiss()
+                renderActiveTab()
+                Toast.makeText(this@MainActivity, "Added '${saved.title}'", Toast.LENGTH_SHORT).show()
+            }
+        })
+        card.addView(btnRow)
+
+        dlg.setView(card)
+        dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dlg.show()
     }
 
     /* ==================== TAB 3: LIVE MAGNETIC QIBLA COMPASS ==================== */
@@ -1806,8 +2167,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         prefs.cityName = c.name
                         prefs.lat = c.lat
                         prefs.lng = c.lng
-                        nearbyMasjids = null; masjidError = null
-                        recalcTimes()
+                                                recalcTimes()
                         PrayerAlarmScheduler.scheduleAllForToday(this@MainActivity)
                         Toast.makeText(this@MainActivity, "Location set to ${c.name}", Toast.LENGTH_SHORT).show()
                         popOverlayAnimated()
@@ -1865,7 +2225,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 .setPositiveButton("Location Settings") { _, _ ->
                     startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
                 }
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton("Cancel") { _, _ -> pendingGpsMasjidLaunch = false }
                 .show()
             return
         }
@@ -1899,8 +2259,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun applyGpsLocation(loc: Location) {
         prefs.lat = loc.latitude
         prefs.lng = loc.longitude
-        nearbyMasjids = null; masjidError = null
-
+        
         Thread {
             var resolved = "My Location"
             try {
@@ -1923,9 +2282,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 prefs.cityName = resolved
                 recalcTimes()
                 PrayerAlarmScheduler.scheduleAllForToday(this)
+                LiveWaqtService.sync(this)
                 Toast.makeText(this, "Location synced: $resolved", Toast.LENGTH_SHORT).show()
-                if (overlayTags.lastOrNull() == "location") popOverlayAnimated()
-                else { rebuildChrome(); renderActiveTab() }
+                if (pendingGpsMasjidLaunch) {
+                    pendingGpsMasjidLaunch = false
+                    rebuildChrome()
+                    renderActiveTab()
+                    launchSunniMasjidOnGoogleMaps(useCityQuery = false)
+                } else if (overlayTags.lastOrNull() == "location") {
+                    popOverlayAnimated()
+                } else {
+                    rebuildChrome()
+                    renderActiveTab()
+                }
             }
         }.start()
     }
@@ -2095,6 +2464,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val cur = (prefs.hijriAdjust + 2).coerceIn(0, 4)
         showThemedChoiceDialog("Adjust Hijri Date (Moon Sighting)", opts, cur) { which ->
             prefs.hijriAdjust = which - 2
+            LiveWaqtService.sync(this)
             renderActiveTab()
         }
     }

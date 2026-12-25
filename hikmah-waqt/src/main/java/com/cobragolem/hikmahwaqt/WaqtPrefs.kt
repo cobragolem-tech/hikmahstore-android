@@ -1,6 +1,8 @@
 package com.cobragolem.hikmahwaqt
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class CityOption(val name: String, val region: String, val lat: Double, val lng: Double)
 
@@ -12,7 +14,13 @@ data class WazifaItem(
     val target: Int = 100
 )
 
-data class GeneralZikr(val title: String, val arabic: String, val target: Int)
+data class GeneralZikr(
+    val id: String,
+    val title: String,
+    val arabic: String,
+    val target: Int,
+    val isCustom: Boolean = false
+)
 
 data class FatihaStep(
     val stepNo: String,
@@ -39,11 +47,11 @@ object WaqtData {
     )
 
     val GENERAL_ZIKR = listOf(
-        GeneralZikr("SubhanAllah", "سُبْحَانَ اللّٰہِ", 33),
-        GeneralZikr("Alhamdulillah", "اَلْحَمْدُ لِلّٰہِ", 33),
-        GeneralZikr("Allahu Akbar", "اَللّٰہُ اَکْبَرُ", 34),
-        GeneralZikr("Astaghfirullah", "اَسْتَغْفِرُ اللّٰہَ", 100),
-        GeneralZikr("Durood-e-Ghausia", DUROOD_GHAUSIA_ARABIC, 11)
+        GeneralZikr("builtin_subhan", "SubhanAllah", "سُبْحَانَ اللّٰہِ", 33),
+        GeneralZikr("builtin_alhamd", "Alhamdulillah", "اَلْحَمْدُ لِلّٰہِ", 33),
+        GeneralZikr("builtin_akbar", "Allahu Akbar", "اَللّٰہُ اَکْبَرُ", 34),
+        GeneralZikr("builtin_astaghfir", "Astaghfirullah", "اَسْتَغْفِرُ اللّٰہَ", 100),
+        GeneralZikr("builtin_durood", "Durood-e-Ghausia", DUROOD_GHAUSIA_ARABIC, 11)
     )
 
     /* Minimal, Easy, Authentic Fatiha ka Tareeqa */
@@ -207,5 +215,63 @@ class WaqtPrefs(context: Context) {
     var liveNotificationEnabled: Boolean
         get() = sp.getBoolean("live_notif_enabled", true)
         set(v) = sp.edit().putBoolean("live_notif_enabled", v).apply()
+
+    var selectedGeneralZikrId: String
+        get() = sp.getString("sel_gen_zikr_id", "none") ?: "none"
+        set(v) = sp.edit().putString("sel_gen_zikr_id", v).apply()
+
+    fun getCustomZikrs(): List<GeneralZikr> {
+        val raw = sp.getString("custom_zikr_json", "[]") ?: "[]"
+        val out = ArrayList<GeneralZikr>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val id = o.optString("id", "cust_$i")
+                val title = o.optString("title", "").trim()
+                val arabic = o.optString("arabic", "").trim()
+                val target = o.optInt("target", 0).coerceAtLeast(0)
+                if (title.isNotBlank()) {
+                    out.add(GeneralZikr(id, title, arabic, target, isCustom = true))
+                }
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    private fun saveCustomZikrs(list: List<GeneralZikr>) {
+        val arr = JSONArray()
+        for (z in list) {
+            arr.put(JSONObject().apply {
+                put("id", z.id)
+                put("title", z.title)
+                put("arabic", z.arabic)
+                put("target", z.target)
+            })
+        }
+        sp.edit().putString("custom_zikr_json", arr.toString()).apply()
+    }
+
+    fun addCustomZikr(title: String, arabic: String, target: Int): GeneralZikr {
+        val list = getCustomZikrs().toMutableList()
+        val item = GeneralZikr(
+            id = "cust_${System.currentTimeMillis()}",
+            title = title.trim(),
+            arabic = arabic.trim(),
+            target = target.coerceAtLeast(0),
+            isCustom = true
+        )
+        list.add(0, item)
+        saveCustomZikrs(list)
+        return item
+    }
+
+    fun deleteCustomZikr(id: String) {
+        val list = getCustomZikrs().filterNot { it.id == id }
+        saveCustomZikrs(list)
+        if (selectedGeneralZikrId == id) {
+            selectedGeneralZikrId = "none"
+        }
+    }
 }
 

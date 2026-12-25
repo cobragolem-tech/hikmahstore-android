@@ -25,8 +25,8 @@
       "category": "Deen",
       "developer": "Hikma Foundation • Cobra Golem Tech",
       "packageName": "com.cobragolem.hikmahwaqt",
-      "versionName": "1.1.0",
-      "versionCode": 3,
+      "versionName": "1.2.0",
+      "versionCode": 4,
       "sizeLabel": "4.9 MB",
       "rating": "5.0",
       "tag": "Final",
@@ -35,7 +35,7 @@
       "status": "available",
       "screenshotsFolder": "hikmah-waqt",
       "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/latest/download/hikmah-waqt.apk",
-      "whatsNew": "• Always-On Top-Priority Live Namaz Notification (Salatuk style: + elapsed time, auto - countdown in last 1 hour, ON by default with Settings toggle)\n• Fixed Nearby Sunni Masjid HTTP 504 (fast 3-tier indexed OSM + Photon + Nominatim finder)\n• First-launch Background & Unrestricted Battery onboarding popup\n• Permanently signed release build for seamless 1-tap updates",
+      "whatsNew": "• Redesigned Hero Card: Stacked Ends-In / Starts-In timers + Live Clock on left, Bold Current Prayer & Time + Next Prayer on right\n• Temporary Day Browsing: Swipe Hijri date or tap ‹ / › arrows to preview any past/future day + instant Today button (auto-resets to Today on reopen)\n• Upgraded General Tasbih: Clean empty free tasbih by default, presets below counter, None option, Custom Dua creator (+ Add Custom), & hard target lock with strong vibration\n• Clean Direct Google Maps Sunni Masjid Finder (zero OSM errors)",
       "description": "Fast, 100% ad-free and offline-first Islamic utility built by Hikma Foundation & Cobra Golem Tech. Features always-on live Namaz status notification (+ elapsed / - last-hour countdown), accurate offline Namaz timings for all 4 Sunni Mazahib (Hanafi default + Shafi'i, Maliki, Hanbali), local masjid ±10 min offsets, 3 Mamnu/Makrooh auqat alerts, Ishraq/Chasht/Awwabin/Tahajjud timings, live 2.5D Masjid sky, Panj Ganj-e-Qadriya Tasbih, Easy Fatiha ka Tareeqa, offline Qibla compass, and strict nearby Sunni Masjid finder.",
       "platforms": [
         "Android"
