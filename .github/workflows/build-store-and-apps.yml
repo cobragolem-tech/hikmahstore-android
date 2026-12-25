@@ -1,0 +1,64 @@
+name: Build Hikmah Store & Ecosystem APKs
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Accept Android SDK Licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+
+      - name: Build Hikmah Store & Hikmah Paint APKs
+        run: gradle :hikmahstore-android:assembleDebug :hikmah-paint:assembleDebug --no-daemon
+
+      - name: Collect Built APKs
+        run: |
+          mkdir -p dist
+          cp hikmahstore-android/build/outputs/apk/debug/hikmahstore-android-debug.apk dist/hikmahstore-android.apk
+          cp hikmah-paint/build/outputs/apk/debug/hikmah-paint-debug.apk dist/hikmah-paint.apk
+          ls -lh dist/
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hikmahstore-android-apks
+          path: dist/*.apk
+
+      - name: Publish to GitHub Release (v1.0.0)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: Hikmah Store (Android) v1.0.0
+          body: |
+            ### Hikmah Store (Android) — Official Release v1.0.0
+            Install **hikmahstore-android.apk** on your Android phone to browse, download, install, and auto-update all Hikma Foundation & Cobra Golem Tech apps (including **Paint**).
+
+            - **Direct Store APK:** `hikmahstore-android.apk`
+            - **Ecosystem APKs:** Downloaded & installed automatically inside **Hikmah Store**.
+          files: |
+            dist/hikmahstore-android.apk
+            dist/hikmah-paint.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+

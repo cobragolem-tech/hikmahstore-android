@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.HikmahPaint" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:statusBarColor">#202020</item>
+        <item name="android:navigationBarColor">#202020</item>
+        <item name="colorPrimary">#60CDFF</item>
+        <item name="colorPrimaryVariant">#0067C0</item>
+        <item name="colorOnPrimary">#000000</item>
+    </style>
+</resources>
+
