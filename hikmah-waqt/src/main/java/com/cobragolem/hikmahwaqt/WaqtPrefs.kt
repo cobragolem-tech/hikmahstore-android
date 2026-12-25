@@ -212,6 +212,14 @@ class WaqtPrefs(context: Context) {
         get() = sp.getBoolean("bg_setup_prompted", false)
         set(v) = sp.edit().putBoolean("bg_setup_prompted", v).apply()
 
+    var initialLocationDone: Boolean
+        get() = sp.getBoolean("init_loc_done", false)
+        set(v) = sp.edit().putBoolean("init_loc_done", v).apply()
+
+    var batteryStepCompleted: Boolean
+        get() = sp.getBoolean("battery_step_done", false)
+        set(v) = sp.edit().putBoolean("battery_step_done", v).apply()
+
     var liveNotificationEnabled: Boolean
         get() = sp.getBoolean("live_notif_enabled", true)
         set(v) = sp.edit().putBoolean("live_notif_enabled", v).apply()

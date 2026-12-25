@@ -53,7 +53,7 @@ import kotlin.math.sqrt
 class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private companion object {
-        const val APP_VERSION = "1.3.1"
+        const val APP_VERSION = "1.3.2"
         const val REPO_URL = "https://github.com/cobragolem-tech/hikmahstore-android"
         const val WEB_URL = "https://cobragolem.in"
     }
@@ -75,6 +75,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var todayTimes: DailyPrayerTimes? = null
     private var displayTimes: DailyPrayerTimes? = null
     private var pendingGpsMasjidLaunch = false
+    private var activeWizardDialog: AlertDialog? = null
+    private var wizardInProgress = false
+    private var wizardFromSettings = false
+    private var wizardDismissedThisSession = false
+    private var wizardStatusHint: String? = null
 
     /* Live Home UI refs updated every second without tearing down layout */
     private var skyView: MasjidSkyView? = null
@@ -138,15 +143,33 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     ) { grants ->
         val ok = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
                  grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (ok) performOneShotGpsFetch()
-        else { pendingGpsMasjidLaunch = false; Toast.makeText(this, "Location permission denied — use offline city search", Toast.LENGTH_LONG).show() }
+        if (ok) {
+            prefs.initialLocationDone = true
+            wizardStatusHint = null
+            performOneShotGpsFetch(silentIfGpsOff = wizardInProgress)
+        } else {
+            pendingGpsMasjidLaunch = false
+            if (wizardInProgress) {
+                wizardStatusHint = "Location permission nahi mili — dobara 'Allow Location' dabayein."
+            } else {
+                Toast.makeText(this, "Location permission denied — use offline city search", Toast.LENGTH_LONG).show()
+            }
+        }
+        if (wizardInProgress) {
+            tickerHandler.postDelayed({ showOrRefreshSetupWizard(fromSettings = wizardFromSettings) }, 220L)
+        }
     }
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { _ ->
+    ) { granted ->
         PrayerAlarmScheduler.scheduleAllForToday(this)
         LiveWaqtService.sync(this)
+        wizardStatusHint = if (granted || hasNotifPermission()) null
+                           else "Notification permission abhi OFF hai — Allow karein."
+        if (wizardInProgress) {
+            tickerHandler.postDelayed({ showOrRefreshSetupWizard(fromSettings = wizardFromSettings) }, 220L)
+        }
     }
 
     private fun pal(): WaqtPalette = if (prefs.darkMode) WaqtTheme.DARK else WaqtTheme.LIGHT
@@ -160,11 +183,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         recalcTimes()
         PrayerAlarmScheduler.scheduleAllForToday(this)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
+        /* Permissions are handled cleanly step-by-step by the Setup Wizard */
 
         val cb = object : OnBackPressedCallback(false) {
             override fun handleOnBackStarted(backEvent: BackEventCompat) {
@@ -218,13 +237,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             requestGpsOnce()
         }
 
-        /* First-launch Background, Overlay & Alarm onboarding popup */
-        if (!prefs.bgSetupPrompted && (!isBatteryUnrestricted() || !canDrawOverlaysCompat())) {
+        /* Launch Guided Step-by-Step Setup Wizard until all permissions are completed */
+        if (!isAllSetupComplete()) {
             tickerHandler.postDelayed({
-                if (!isFinishing && !isDestroyed && (!isBatteryUnrestricted() || !canDrawOverlaysCompat())) {
-                    showBackgroundPermissionDialog(isFirstLaunch = true)
+                if (!isFinishing && !isDestroyed && !wizardDismissedThisSession && !isAllSetupComplete()) {
+                    wizardInProgress = true
+                    wizardFromSettings = false
+                    showOrRefreshSetupWizard(fromSettings = false)
                 }
-            }, 700L)
+            }, 450L)
         }
     }
 
@@ -243,6 +264,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         tickerHandler.removeCallbacks(tickerRunnable)
         tickerHandler.post(tickerRunnable)
         if (activeTab == 3) startCompassSensors()
+
+        /* Auto-verify permissions on return from Settings & advance Step-by-Step Wizard! */
+        if (wizardInProgress || (!prefs.bgSetupPrompted && !wizardDismissedThisSession && !isAllSetupComplete())) {
+            tickerHandler.postDelayed({
+                if (!isFinishing && !isDestroyed) {
+                    showOrRefreshSetupWizard(fromSettings = wizardFromSettings)
+                }
+            }, 250L)
+        }
     }
 
     override fun onPause() {
@@ -2026,13 +2056,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         grp.addView(liveRow)
         grp.addView(makeDivider())
 
-        val bgAllOk = isBatteryUnrestricted() && canDrawOverlaysCompat()
+        val allPermsOk = isAllSetupComplete()
         grp.addView(makeSettingsRow(
-            "Background, Overlay & Alarms",
-            if (bgAllOk) "All Permissions Active ✓ (Unrestricted + Display Over Apps)"
-            else "Action needed ⚠ — Tap to allow Background & Display Over Apps"
+            "App Permissions & Battery Setup",
+            if (allPermsOk) "Setup Complete ✓ — Tap to review or adjust Battery Settings"
+            else "Pending permissions ⚠ — Tap to complete step-by-step setup"
         ) {
-            showBackgroundPermissionDialog(isFirstLaunch = false)
+            wizardInProgress = true
+            wizardFromSettings = true
+            wizardStatusHint = null
+            showOrRefreshSetupWizard(fromSettings = true)
         })
         grp.addView(makeDivider())
 
@@ -2380,11 +2413,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     @SuppressLint("MissingPermission")
-    private fun performOneShotGpsFetch() {
+    private fun performOneShotGpsFetch(silentIfGpsOff: Boolean = false) {
         val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val gpsOn = lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
         val netOn = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
         if (!gpsOn && !netOn) {
+            if (silentIfGpsOff) {
+                Toast.makeText(this, "Location permission saved! GPS ON karke upar city pill se location sync kar sakte hain.", Toast.LENGTH_LONG).show()
+                return
+            }
             AlertDialog.Builder(this)
                 .setTitle("Turn on Location")
                 .setMessage("Phone ka Location abhi OFF hai. Settings mein ja kar Location ON karein aur wapas aakar 1-tap sync karein (ya neeche offline city chunein).")
@@ -3017,7 +3054,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         openAppBatterySettings()
     }
 
-    /* ==================== BACKGROUND & UNRESTRICTED BATTERY PERMISSION ==================== */
+    /* ==================== GUIDED STEP-BY-STEP PERMISSION WIZARD ==================== */
+
+    private fun hasLocationPermission(): Boolean {
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        return fine || coarse
+    }
+
+    private fun hasNotifPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else true
+    }
+
+    private fun hasExactAlarmPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (getSystemService(Context.ALARM_SERVICE) as? AlarmManager)?.canScheduleExactAlarms() ?: true
+        } else true
+    }
 
     private fun isBatteryUnrestricted(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
@@ -3025,11 +3080,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return pm.isIgnoringBatteryOptimizations(packageName)
     }
 
+    /* Step completion checks (Battery is exception step: completes if Unrestricted OR clicked once!) */
+    private fun isStep1LocationDone(): Boolean = hasLocationPermission()
+    private fun isStep2NotifDone(): Boolean = hasNotifPermission()
+    private fun isStep3OverlayDone(): Boolean = canDrawOverlaysCompat()
+    private fun isStep4ExactAlarmDone(): Boolean = hasExactAlarmPermission()
+    private fun isStep5BatteryDone(): Boolean = isBatteryUnrestricted() || prefs.batteryStepCompleted
+
+    private fun isAllSetupComplete(): Boolean {
+        return isStep1LocationDone() &&
+               isStep2NotifDone() &&
+               isStep3OverlayDone() &&
+               isStep4ExactAlarmDone() &&
+               isStep5BatteryDone()
+    }
+
     @SuppressLint("BatteryLife")
     private fun openBatteryAllowPopup() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
-                /* Triggers native Android popup: "Let Hikmah Waqt always run in background? Allow / Deny" */
                 val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                     data = Uri.parse("package:$packageName")
                 }
@@ -3070,125 +3139,343 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    private fun showBackgroundPermissionDialog(isFirstLaunch: Boolean) {
+    private fun openAppNotificationSettings() {
+        try {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            openAppBatterySettings()
+        }
+    }
+
+    private data class WizardStep(
+        val id: String,
+        val title: String,
+        val desc: String,
+        val btnLabel: String,
+        val done: Boolean,
+        val isBatteryException: Boolean = false,
+        val onAction: () -> Unit
+    )
+
+    private fun showOrRefreshSetupWizard(fromSettings: Boolean) {
+        /* Dismiss any stale instance so UI reflects fresh live permission state */
+        try { activeWizardDialog?.dismiss() } catch (_: Exception) {}
+        activeWizardDialog = null
+
+        /* If location was already granted earlier on first launch, sync GPS once automatically */
+        if (hasLocationPermission() && !prefs.initialLocationDone) {
+            prefs.initialLocationDone = true
+            performOneShotGpsFetch(silentIfGpsOff = true)
+        }
+
+        val steps = mutableListOf<WizardStep>()
+
+        /* STEP 1: Location (First time fetch & save area) */
+        steps.add(WizardStep(
+            id = "loc",
+            title = "Location & Area Sync",
+            desc = "Pehli baar aapke ilaqe ka sahi Namaz waqt set karne ke liye Allow karein (har baar GPS on rakhne ki zaroorat nahi).",
+            btnLabel = "1. Allow Location",
+            done = isStep1LocationDone(),
+            onAction = {
+                wizardStatusHint = null
+                locationPermLauncher.launch(
+                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                )
+            }
+        ))
+
+        /* STEP 2: Notifications (Android 13+) */
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            steps.add(WizardStep(
+                id = "notif",
+                title = "Namaz Notifications",
+                desc = "Live Namaz timer aur har waqt ki Azan alert dikhane ke liye Allow karein.",
+                btnLabel = "Allow Notifications",
+                done = isStep2NotifDone(),
+                onAction = {
+                    wizardStatusHint = null
+                    if (shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+                        notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        /* First request opens popup; if permanently denied, also works cleanly */
+                        notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+            ))
+        }
+
+        /* STEP 3: Display Over Other Apps (Full-Screen Azan Popup) */
+        steps.add(WizardStep(
+            id = "overlay",
+            title = "Display Over Other Apps",
+            desc = "Azan ke waqt full-screen popup dikhane ke liye Settings mein 'Hikmah Waqt' ko ON karke Back aayein.",
+            btnLabel = "Allow Display Over Apps",
+            done = isStep3OverlayDone(),
+            onAction = {
+                wizardStatusHint = "Settings mein 'Hikmah Waqt' ON karke wapas aayein — next step khud khul jayega."
+                openOverlayPermissionSettings()
+            }
+        ))
+
+        /* STEP 4: Exact Namaz Alarms (Android 12+) */
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            steps.add(WizardStep(
+                id = "alarm",
+                title = "Exact Namaz Alarms",
+                desc = "Bilkul sahi minute par Azan bajne ke liye 'Alarms & reminders' ON karke Back aayein.",
+                btnLabel = "Allow Exact Alarms",
+                done = isStep4ExactAlarmDone(),
+                onAction = {
+                    wizardStatusHint = "Settings mein 'Allow setting alarms' ON karke wapas aayein."
+                    openExactAlarmSettings()
+                }
+            ))
+        }
+
+        /* STEP 5 (EXCEPTION STEP): Background & Unrestricted Battery */
+        steps.add(WizardStep(
+            id = "battery",
+            title = "Background & Battery (Unrestricted)",
+            desc = "Background mein Azan bina ruke chalne ke liye Allow karein (ya App Info → Battery → Unrestricted select karein).",
+            btnLabel = "Allow Background / Battery",
+            done = isStep5BatteryDone(),
+            isBatteryException = true,
+            onAction = {
+                /* Exception rule: Because OEM battery unrestricted cannot always be detected reliably,
+                 * mark battery step visited once clicked so wizard completes smoothly on return! */
+                prefs.batteryStepCompleted = true
+                wizardStatusHint = null
+                if (!isBatteryUnrestricted()) {
+                    openBatteryAllowPopup()
+                } else {
+                    openAppBatterySettings()
+                }
+            }
+        ))
+
+        val currentIdx = steps.indexOfFirst { !it.done }
+        val allDone = (currentIdx == -1)
+
+        if (allDone) {
+            prefs.bgSetupPrompted = true
+            PrayerAlarmScheduler.scheduleAllForToday(this)
+            LiveWaqtService.sync(this)
+            if (!fromSettings) {
+                wizardInProgress = false
+                Toast.makeText(this, "MashaAllah! Hikmah Waqt setup complete ✓", Toast.LENGTH_LONG).show()
+                return
+            }
+        }
+
         val p = pal()
         val cardBg = if (p.dark) p.surfaceElevated else Color.WHITE
         val dlg = AlertDialog.Builder(this).create()
-        val unrestricted = isBatteryUnrestricted()
-        val overlayOk = canDrawOverlaysCompat()
-        val exactAlarmOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            (getSystemService(Context.ALARM_SERVICE) as? AlarmManager)?.canScheduleExactAlarms() ?: true
-        } else true
+        dlg.setCancelable(fromSettings)
+        dlg.setCanceledOnTouchOutside(fromSettings)
 
+        val outerScroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = WaqtTheme.roundedBox(cardBg, dp(22).toFloat(), p.divider, dp(1))
-            setPadding(dp(20), dp(20), dp(20), dp(16))
+            setPadding(dp(18), dp(18), dp(18), dp(14))
         }
+
+        val doneCount = steps.count { it.done }
         card.addView(TextView(this).apply {
-            text = if (unrestricted) "Background Permission Active ✓" else "Allow Background & Alarms"
-            textSize = 18f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
-            setPadding(0, 0, 0, dp(8))
+            text = if (allDone) "All Permissions Active ✓" else "Quick Setup  ($doneCount / ${steps.size})"
+            textSize = 18.5f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
         })
         card.addView(TextView(this).apply {
-            text = if (unrestricted) {
-                "Hikmah Waqt ko Unrestricted background access mil chuka hai. Namaz alerts bina ruke waqt par aayenge."
+            text = if (allDone) {
+                "Saari permissions set ho chuki hain! Agar kisi phone par background battery check karna ho to neeche Battery Settings khol sakte hain."
             } else {
-                "Waqt par Namaz notifications aur alarms ke liye app ko background mein chalne ki permission dein:\n\n• 'Allow Background' par tap karke Allow karein.\n• Ya 'Go to Settings' mein jaakar Battery → Unrestricted select karein."
+                "Ek-ek karke neeche diye gaye green button ko allow karein — har step complete hote hi agla step khud unlock ho jayega."
             }
-            textSize = 13.5f; setTextColor(p.textSecondary)
-            setLineSpacing(dp(3).toFloat(), 1f); setPadding(0, 0, 0, dp(16))
+            textSize = 12.5f; setTextColor(p.textSecondary)
+            setLineSpacing(dp(2).toFloat(), 1f); setPadding(0, dp(5), 0, dp(12))
         })
 
-        if (!unrestricted) {
+        /* Gentle status hint if user came back without granting current step */
+        val hintTxt = wizardStatusHint
+        if (!allDone && !hintTxt.isNullOrBlank()) {
             card.addView(TextView(this).apply {
-                text = "Allow Background (Instant Popup)"
-                textSize = 14f; includeFontPadding = false
-                setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
-                setTextColor(p.primaryBtnText)
-                background = WaqtTheme.roundedBox(p.primaryBtnBg, dp(20).toFloat())
-                setPadding(dp(16), dp(12), dp(16), dp(12))
+                text = "⚠ $hintTxt"
+                textSize = 11.5f; setTypeface(null, Typeface.BOLD)
+                setTextColor(p.warnText)
+                background = WaqtTheme.roundedBox(p.warnBg, dp(10).toFloat())
+                setPadding(dp(12), dp(8), dp(12), dp(8))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 0, dp(8)) }
-                setOnClickListener {
-                    prefs.bgSetupPrompted = true
-                    dlg.dismiss()
-                    openBatteryAllowPopup()
-                }
+                ).apply { setMargins(0, 0, 0, dp(10)) }
             })
         }
 
-        if (!overlayOk) {
-            card.addView(TextView(this).apply {
-                text = "Allow Display Over Other Apps (Azan Popup)"
-                textSize = 13.5f; includeFontPadding = false
-                setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
-                setTextColor(if (unrestricted) p.primaryBtnText else p.accent)
-                background = if (unrestricted) WaqtTheme.roundedBox(p.primaryBtnBg, dp(20).toFloat())
-                             else WaqtTheme.roundedBox(Color.TRANSPARENT, dp(20).toFloat(), p.outlineStroke, dp(1))
-                setPadding(dp(16), dp(11), dp(16), dp(11))
+        /* Render Step-by-Step Checklist Cards */
+        steps.forEachIndexed { idx, step ->
+            val isCurrent = (idx == currentIdx)
+            val isLocked = (!step.done && !isCurrent)
+
+            val stepBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                val boxFill = when {
+                    step.done -> p.activeRowBg
+                    isCurrent -> p.surface
+                    else -> Color.TRANSPARENT
+                }
+                val strokeCol = when {
+                    isCurrent -> p.accent
+                    step.done -> p.divider
+                    else -> p.divider
+                }
+                background = WaqtTheme.roundedBox(boxFill, dp(14).toFloat(), strokeCol, dp(if (isCurrent) 2 else 1))
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                alpha = if (isLocked) 0.48f else 1f
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { setMargins(0, 0, 0, dp(8)) }
-                setOnClickListener {
-                    prefs.bgSetupPrompted = true
-                    dlg.dismiss()
-                    openOverlayPermissionSettings()
-                }
+            }
+
+            val topLine = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            }
+            val badge = TextView(this).apply {
+                text = if (step.done) "✓" else "${idx + 1}"
+                textSize = 12f; includeFontPadding = false; gravity = Gravity.CENTER
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(if (step.done || isCurrent) p.primaryBtnText else p.textSecondary)
+                background = WaqtTheme.roundedBox(
+                    when {
+                        step.done -> Color.parseColor("#16A34A")
+                        isCurrent -> p.primaryBtnBg
+                        else -> p.surfaceElevated
+                    },
+                    dp(12).toFloat()
+                )
+                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply { setMargins(0, 0, dp(10), 0) }
+            }
+            topLine.addView(badge)
+            topLine.addView(TextView(this).apply {
+                text = step.title
+                textSize = 14f; setTypeface(null, Typeface.BOLD)
+                setTextColor(if (step.done || isCurrent) p.textPrimary else p.textSecondary)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
+            if (step.done) {
+                topLine.addView(TextView(this).apply {
+                    text = "Done"
+                    textSize = 11.5f; setTypeface(null, Typeface.BOLD); setTextColor(p.accent)
+                })
+            } else if (isLocked) {
+                topLine.addView(TextView(this).apply {
+                    text = "Waiting"
+                    textSize = 11f; setTextColor(p.textSecondary)
+                })
+            }
+            stepBox.addView(topLine)
+
+            /* Only the CURRENT active step expands with description + bright green Action Button! */
+            if (isCurrent) {
+                stepBox.addView(TextView(this).apply {
+                    text = step.desc
+                    textSize = 12f; setTextColor(p.textSecondary)
+                    setLineSpacing(dp(2).toFloat(), 1f)
+                    setPadding(dp(34), dp(6), 0, dp(10))
+                })
+                stepBox.addView(TextView(this).apply {
+                    text = "Step ${idx + 1}: ${step.btnLabel.removePrefix("1. ")}"
+                    textSize = 13.5f; includeFontPadding = false
+                    setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
+                    setTextColor(p.primaryBtnText)
+                    background = WaqtTheme.roundedBox(p.primaryBtnBg, dp(18).toFloat())
+                    setPadding(dp(14), dp(11), dp(14), dp(11))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                    setOnClickListener {
+                        wizardInProgress = true
+                        step.onAction()
+                    }
+                })
+                if (step.isBatteryException) {
+                    /* Optional manual Battery Settings button right below for Samsung/Xiaomi users */
+                    stepBox.addView(TextView(this).apply {
+                        text = "Open App Info → Battery → Unrestricted"
+                        textSize = 12f; includeFontPadding = false
+                        setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
+                        setTextColor(p.accent)
+                        background = WaqtTheme.roundedBox(Color.TRANSPARENT, dp(16).toFloat(), p.outlineStroke, dp(1))
+                        setPadding(dp(12), dp(9), dp(12), dp(9))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { setMargins(0, dp(7), 0, 0) }
+                        setOnClickListener {
+                            prefs.batteryStepCompleted = true
+                            wizardInProgress = true
+                            wizardStatusHint = null
+                            openAppBatterySettings()
+                        }
+                    })
+                } else if (step.id == "notif") {
+                    /* Fallback button in case user previously pressed "Don't allow" twice on Android 13+ */
+                    stepBox.addView(TextView(this).apply {
+                        text = "Open Notification Settings"
+                        textSize = 11.5f; gravity = Gravity.CENTER
+                        setTextColor(p.accent)
+                        setPadding(0, dp(8), 0, dp(2))
+                        setOnClickListener { openAppNotificationSettings() }
+                    })
+                }
+            }
+            card.addView(stepBox)
         }
 
-        card.addView(TextView(this).apply {
-            text = "Go to Settings (Battery → Unrestricted)"
-            textSize = 13.5f; includeFontPadding = false
-            setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
-            setTextColor(p.accent)
-            background = WaqtTheme.roundedBox(Color.TRANSPARENT, dp(20).toFloat(), p.outlineStroke, dp(1))
-            setPadding(dp(16), dp(11), dp(16), dp(11))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(8)) }
-            setOnClickListener {
-                prefs.bgSetupPrompted = true
-                dlg.dismiss()
-                openAppBatterySettings()
-            }
-        })
-
-        if (!exactAlarmOk) {
+        /* When opened from Settings (and all done), always offer direct Battery Settings tweak button */
+        if (allDone && fromSettings) {
             card.addView(TextView(this).apply {
-                text = "Allow Exact Namaz Alarms"
-                textSize = 13.5f; includeFontPadding = false
+                text = "Open Battery Settings (Battery → Unrestricted)"
+                textSize = 13f; includeFontPadding = false
                 setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
                 setTextColor(p.accent)
-                background = WaqtTheme.roundedBox(Color.TRANSPARENT, dp(20).toFloat(), p.outlineStroke, dp(1))
-                setPadding(dp(16), dp(11), dp(16), dp(11))
+                background = WaqtTheme.roundedBox(Color.TRANSPARENT, dp(18).toFloat(), p.outlineStroke, dp(1))
+                setPadding(dp(14), dp(11), dp(14), dp(11))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 0, dp(6)) }
-                setOnClickListener {
-                    prefs.bgSetupPrompted = true
-                    dlg.dismiss()
-                    openExactAlarmSettings()
-                }
+                ).apply { setMargins(0, dp(4), 0, dp(6)) }
+                setOnClickListener { openAppBatterySettings() }
             })
         }
 
-        card.addView(TextView(this).apply {
-            text = if (isFirstLaunch) "Later" else "Close"
-            textSize = 13.5f; includeFontPadding = false
-            setTypeface(null, Typeface.BOLD); setTextColor(p.textSecondary)
-            gravity = Gravity.END
+        /* Bottom Row: Close (if complete or from Settings) / Skip for now (subtle fallback) */
+        val footRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        footRow.addView(TextView(this).apply {
+            text = if (allDone || fromSettings) "Done" else "Later"
+            textSize = 13f; includeFontPadding = false
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(if (allDone) p.accent else p.textSecondary)
             setPadding(dp(14), dp(8), dp(8), dp(4))
             setOnClickListener {
-                prefs.bgSetupPrompted = true
+                wizardInProgress = false
+                if (!fromSettings && !allDone) {
+                    wizardDismissedThisSession = true
+                }
                 dlg.dismiss()
+                activeWizardDialog = null
             }
         })
+        card.addView(footRow)
 
-        dlg.setView(card)
+        outerScroll.addView(card)
+        dlg.setView(outerScroll)
         dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        activeWizardDialog = dlg
         dlg.show()
     }
 

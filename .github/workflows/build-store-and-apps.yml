@@ -88,14 +88,14 @@ jobs:
           name: hikmah-ecosystem-signed-apks
           path: dist/*.apk
 
-      - name: Publish to GitHub Release (v1.7.1)
+      - name: Publish to GitHub Release (v1.7.2)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.7.1
-          name: Hikmah Waqt v1.3.1 Offline Bundled Azans & Folder Fetch Fix (v1.7.1)
+          tag_name: v1.7.2
+          name: Hikmah Waqt v1.3.2 Offline Bundled Azans & Folder Fetch Fix (v1.7.2)
           body: |
-            ### Hikmah Ecosystem Release v1.7.1 (Permanently Signed)
-            - **Hikmah Waqt v1.3.1** (`hikmah-waqt.apk`):
+            ### Hikmah Ecosystem Release v1.7.2 (Permanently Signed)
+            - **Hikmah Waqt v1.3.2** (`hikmah-waqt.apk`):
               - Hardcoded & bundled `default-azan.mp3` and `default-fajr-azan.mp3` offline inside APK (`res/raw`)
               - Fixed GitHub Azan fetcher & `index.json` bot for `normal-azan/` and `fajr-azan/` folders
               - Auto-audible Alarm stream volume check on Full-Screen Azan Alarm
