@@ -43,7 +43,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private companion object {
-        const val APP_VERSION = "1.0.0"
+        const val APP_VERSION = "1.0.1"
         const val REPO_URL = "https://github.com/cobragolem-tech/hikmahstore-android"
         const val WEB_URL = "https://cobragolem.in"
     }
@@ -916,8 +916,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         })
 
         hdrCard.addView(makeActionPill("Search 'Sunni Masjid' on Google Maps", filled = true) {
-            val uri = Uri.parse("geo:${prefs.lat},${prefs.lng}?q=" + Uri.encode("Sunni Masjid"))
-            openExternalUrl(uri.toString())
+            openMapQuery("geo:${prefs.lat},${prefs.lng}?q=" + Uri.encode("Sunni Masjid"),
+                         "https://www.google.com/maps/search/Sunni+Masjid/@${prefs.lat},${prefs.lng},14z")
         })
         body.addView(hdrCard)
 
@@ -929,13 +929,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     }
                 }
                 body.addView(pb)
-                body.addView(makeEmptyMsg("Searching OpenStreetMap for nearby Sunni Masjids..."))
+                body.addView(makeEmptyMsg("Searching nearby Sunni Masjids & Madaris..."))
             }
             masjidError != null -> {
                 body.addView(makeEmptyMsg("Could not fetch map list: $masjidError\nUpar Google Maps button se direct check kar sakte hain."))
             }
             nearbyMasjids.isNullOrEmpty() -> {
-                body.addView(makeEmptyMsg("OpenStreetMap par 7 km ke andar 'Sunni' naam se tagged Masjid nahi mili.\nUpar 'Search Sunni Masjid on Google Maps' button tap karein."))
+                body.addView(makeEmptyMsg("7 km ke andar 'Sunni' naam se tagged Masjid map data mein nahi mili.\nUpar 'Search Sunni Masjid on Google Maps' button tap karein."))
             }
             else -> {
                 body.addView(makeSectionHeading("Found ${nearbyMasjids!!.size} Places"))
@@ -949,8 +949,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         gravity = Gravity.CENTER_VERTICAL
                         setPadding(dp(14), dp(12), dp(14), dp(12))
                         setOnClickListener {
-                            val nav = Uri.parse("geo:${m.lat},${m.lng}?q=${m.lat},${m.lng}(" + Uri.encode(m.name) + ")")
-                            openExternalUrl(nav.toString())
+                            openMapQuery("geo:${m.lat},${m.lng}?q=${m.lat},${m.lng}(" + Uri.encode(m.name) + ")", "https://www.google.com/maps/search/?api=1&query=${m.lat},${m.lng}")
                         }
                     }
                     val col = LinearLayout(this).apply {
@@ -968,8 +967,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     })
                     row.addView(col)
                     row.addView(makeActionPill("Go", filled = false) {
-                        val nav = Uri.parse("geo:${m.lat},${m.lng}?q=${m.lat},${m.lng}(" + Uri.encode(m.name) + ")")
-                        openExternalUrl(nav.toString())
+                        openMapQuery("geo:${m.lat},${m.lng}?q=${m.lat},${m.lng}(" + Uri.encode(m.name) + ")", "https://www.google.com/maps/search/?api=1&query=${m.lat},${m.lng}")
                     })
                     listCard.addView(row)
                     if (i < nearbyMasjids!!.lastIndex) listCard.addView(makeDivider())
@@ -1743,7 +1741,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         prefs.cityName = c.name
                         prefs.lat = c.lat
                         prefs.lng = c.lng
-                        nearbyMasjids = null
+                        nearbyMasjids = null; masjidError = null
                         recalcTimes()
                         PrayerAlarmScheduler.scheduleAllForToday(this@MainActivity)
                         Toast.makeText(this@MainActivity, "Location set to ${c.name}", Toast.LENGTH_SHORT).show()
@@ -1836,7 +1834,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun applyGpsLocation(loc: Location) {
         prefs.lat = loc.latitude
         prefs.lng = loc.longitude
-        nearbyMasjids = null
+        nearbyMasjids = null; masjidError = null
 
         Thread {
             var resolved = "My Location"
@@ -1961,35 +1959,87 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return scroll
     }
 
-    /* ==================== QUICK SHORTCUT DIALOGS (ASR FIQH + HIJRI DATE) ==================== */
+    /* ==================== THEME-AWARE QUICK DIALOGS (ASR FIQH + HIJRI DATE) ==================== */
+
+    private fun showThemedChoiceDialog(title: String, items: List<String>, selectedIdx: Int, onPick: (Int) -> Unit) {
+        val p = pal()
+        val cardBg = if (p.dark) p.surfaceElevated else Color.WHITE
+        val dlg = AlertDialog.Builder(this).create()
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = WaqtTheme.roundedBox(cardBg, dp(22).toFloat(), p.divider, dp(1))
+            setPadding(dp(18), dp(18), dp(18), dp(14))
+        }
+        card.addView(TextView(this).apply {
+            text = title; textSize = 17.5f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
+            setPadding(dp(4), 0, dp(4), dp(12))
+        })
+
+        items.forEachIndexed { i, lbl ->
+            val sel = (i == selectedIdx)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                background = WaqtTheme.roundedBox(if (sel) p.activeRowBg else Color.TRANSPARENT, dp(12).toFloat())
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                setOnClickListener {
+                    dlg.dismiss()
+                    onPick(i)
+                }
+            }
+            row.addView(TextView(this).apply {
+                text = lbl; textSize = 14f
+                setTypeface(null, if (sel) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(if (sel) p.accent else p.textPrimary)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            if (sel) {
+                row.addView(TextView(this).apply {
+                    text = "✓"; textSize = 15f; setTypeface(null, Typeface.BOLD); setTextColor(p.accent)
+                })
+            }
+            card.addView(row)
+        }
+
+        val cancelBtn = TextView(this).apply {
+            text = "Cancel"; textSize = 13.5f; includeFontPadding = false
+            setTypeface(null, Typeface.BOLD); setTextColor(p.accent)
+            gravity = Gravity.END
+            setPadding(dp(14), dp(10), dp(10), dp(6))
+            setOnClickListener { dlg.dismiss() }
+        }
+        card.addView(cancelBtn)
+
+        dlg.setView(card)
+        dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dlg.show()
+    }
 
     private fun showQuickFiqhDialog() {
-        val names = FiqhMazhab.values().map { "${it.label} — ${it.shadowRule}" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Select Fiqh / Mazhab (Asr)")
-            .setSingleChoiceItems(names, prefs.fiqh.ordinal) { dlg, which ->
-                prefs.fiqh = FiqhMazhab.values()[which]
-                recalcTimes()
-                PrayerAlarmScheduler.scheduleAllForToday(this)
-                renderActiveTab()
-                dlg.dismiss()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        val names = FiqhMazhab.values().map { "${it.label} — ${it.shadowRule}" }
+        showThemedChoiceDialog("Select Fiqh / Mazhab (Asr)", names, prefs.fiqh.ordinal) { which ->
+            prefs.fiqh = FiqhMazhab.values()[which]
+            recalcTimes()
+            PrayerAlarmScheduler.scheduleAllForToday(this)
+            renderActiveTab()
+        }
     }
 
     private fun showHijriAdjustDialog() {
-        val opts = arrayOf("-2 days", "-1 day", "0 (Default)", "+1 day", "+2 days")
+        val opts = listOf("-2 days", "-1 day", "0 (Default)", "+1 day", "+2 days")
         val cur = (prefs.hijriAdjust + 2).coerceIn(0, 4)
-        AlertDialog.Builder(this)
-            .setTitle("Adjust Hijri Date (Moon Sighting)")
-            .setSingleChoiceItems(opts, cur) { dlg, which ->
-                prefs.hijriAdjust = which - 2
-                renderActiveTab()
-                dlg.dismiss()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        showThemedChoiceDialog("Adjust Hijri Date (Moon Sighting)", opts, cur) { which ->
+            prefs.hijriAdjust = which - 2
+            renderActiveTab()
+        }
+    }
+
+    private fun openMapQuery(geoUri: String, webFallbackUrl: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(geoUri)))
+        } catch (_: Exception) {
+            openExternalUrl(webFallbackUrl)
+        }
     }
 
     /* ==================== SMALL UI HELPERS ==================== */

@@ -50,11 +50,11 @@ jobs:
           name: hikmah-ecosystem-apks
           path: dist/*.apk
 
-      - name: Publish to GitHub Release (v1.3.0)
+      - name: Publish to GitHub Release (v1.3.1)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.3.0
-          name: Hikmah Store & Hikmah Waqt Launch (v1.3.0)
+          tag_name: v1.3.1
+          name: Hikmah Store & Hikmah Waqt Launch (v1.3.1)
           body: |
             ### Official Launch: Hikmah Waqt v1.0.0 + Hikmah Store v1.2.1 + Paint v1.0.0
             - **Direct Store APK:** `hikmahstore-android.apk`
