@@ -20,7 +20,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -49,18 +49,19 @@ jobs:
           name: hikmahstore-android-apks
           path: dist/*.apk
 
-      - name: Publish to GitHub Release (v1.1.0)
+      - name: Publish to GitHub Release (v1.2.0)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1.0
-          name: Hikmah Store (Android) v1.1.0
+          tag_name: v1.2.0
+          name: Hikmah Store (Android) v1.2.0
           body: |
-            ### Hikmah Store (Android) — Release v1.1.0
-            - Modern Material 3 vector icons in Top Bar & Bottom Navigation
-            - Pixel-aligned Bottom Navigation tabs
-            - Auto-fetchable Fresh Drop hero banner via `catalog.json`
-            - Auto-priority Updates sorting on Home screen
-            - Dynamic per-app GitHub Screenshots carousel (auto-hides if folder is empty)
+            ### Hikmah Store (Android) — Release v1.2.0
+            - Native Pull-to-Refresh (`SwipeRefreshLayout`) + Auto-Refresh on launch
+            - Dynamic app icons fetched directly from each app's GitHub folder (`<app-id>/icon.png`)
+            - Handle-only Bottom Sheet swipe (fixes accidental close while scrolling app details!)
+            - Fixed Fullscreen Screenshot Gallery Viewer with Prev/Next navigation
+            - Dedicated **Settings** (`≡`), **Appearance** ON/OFF Dark Mode screen, and **About** tab
+            - 100% live auto-fetch catalog with zero placeholder/coming-soon apps
 
             - **Direct Store APK:** `hikmahstore-android.apk`
             - **Ecosystem APKs:** Downloaded & installed automatically inside **Hikmah Store**.

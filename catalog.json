@@ -3,11 +3,11 @@
   "updatedAt": "2026-12-25",
   "storeSelfUpdate": {
     "packageName": "com.cobragolem.hikmahstore.android",
-    "versionName": "1.1.0",
-    "versionCode": 2,
-    "sizeLabel": "4.2 MB",
+    "versionName": "1.2.0",
+    "versionCode": 3,
+    "sizeLabel": "5.6 MB",
     "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/latest/download/hikmahstore-android.apk",
-    "changelog": "v1.1.0: Crisp Material 3 vector icons, fixed bottom nav alignment, dynamic Fresh Drop banner from catalog.json, auto-priority updates sorting, dynamic GitHub screenshots loader, and clean Merch-free You tab."
+    "changelog": "v1.2.0: Pull-to-refresh + auto-refresh on launch, dynamic app icons fetched from each app's GitHub folder, handle-only bottom sheet swipe, fixed fullscreen screenshot viewer with gallery controls, dedicated Settings & Appearance switch screen, About tab, and zero dummy apps."
   },
   "freshDrop": {
     "appId": "hikmah-paint",
@@ -31,7 +31,7 @@
       "rating": "4.9",
       "tag": "Featured",
       "accentHex": "#2B9BF0",
-      "iconType": "paint",
+      "iconUrl": "https://raw.githubusercontent.com/cobragolem-tech/hikmahstore-android/main/hikmah-paint/icon.png",
       "status": "available",
       "screenshotsFolder": "hikmah-paint",
       "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/latest/download/hikmah-paint.apk",
@@ -40,99 +40,6 @@
       "platforms": [
         "Android",
         "Hikmah OS (Linux)"
-      ]
-    },
-    {
-      "id": "hikmah-waqt",
-      "name": "Hikmah Waqt",
-      "subtitle": "Deen • Hanafi Namaz • Qibla • Tasbih",
-      "category": "Deen",
-      "developer": "Hikma Foundation",
-      "packageName": "com.cobragolem.hikmahwaqt",
-      "versionName": "Coming Soon",
-      "versionCode": 0,
-      "sizeLabel": "~2.5 MB",
-      "rating": "5.0",
-      "tag": "Upcoming",
-      "accentHex": "#22B14C",
-      "iconType": "waqt",
-      "status": "coming_soon",
-      "screenshotsFolder": "hikmah-waqt",
-      "apkUrl": "",
-      "whatsNew": "• Launching soon exclusively on Hikmah Store",
-      "description": "100% ad-free, offline Sunni Hanafi (Misl-e-Sani) Namaz timings, Qibla compass, Digital Tasbih, Masnoon Duas and Sehri/Iftar alerts — zero ads, zero trackers.",
-      "platforms": [
-        "Android"
-      ]
-    },
-    {
-      "id": "hikmah-connect",
-      "name": "Hikmah Connect",
-      "subtitle": "Ecosystem • PC ↔ Phone Wi-Fi Bridge",
-      "category": "Ecosystem",
-      "developer": "Cobra Golem Tech",
-      "packageName": "com.cobragolem.hikmahconnect",
-      "versionName": "Coming Soon",
-      "versionCode": 0,
-      "sizeLabel": "~3.0 MB",
-      "rating": "4.9",
-      "tag": "Upcoming",
-      "accentHex": "#00A2E8",
-      "iconType": "connect",
-      "status": "coming_soon",
-      "screenshotsFolder": "hikmah-connect",
-      "apkUrl": "",
-      "whatsNew": "• Launching soon for Hikmah OS 2.0 + Android",
-      "description": "Connect your Android phone seamlessly to Hikmah OS desktop over local Wi-Fi — instant file transfer, shared clipboard sync, and phone notifications right on your PC.",
-      "platforms": [
-        "Android",
-        "Hikmah OS (Linux)"
-      ]
-    },
-    {
-      "id": "hikmah-scan",
-      "name": "Hikmah Scan",
-      "subtitle": "Utilities • Offline PDF & Doc Scanner",
-      "category": "Utilities",
-      "developer": "Cobra Golem Tech",
-      "packageName": "com.cobragolem.hikmahscan",
-      "versionName": "Coming Soon",
-      "versionCode": 0,
-      "sizeLabel": "~4.0 MB",
-      "rating": "4.8",
-      "tag": "Upcoming",
-      "accentHex": "#FF7F27",
-      "iconType": "scan",
-      "status": "coming_soon",
-      "screenshotsFolder": "hikmah-scan",
-      "apkUrl": "",
-      "whatsNew": "• Zero-watermark student & teacher document scanner",
-      "description": "Scan notes, books, and documents to crisp PDF completely offline with auto-crop and clean B&W filter — zero watermarks, zero subscriptions.",
-      "platforms": [
-        "Android"
-      ]
-    },
-    {
-      "id": "hikma-hub",
-      "name": "Hikma Hub",
-      "subtitle": "Foundation • Live Programs • Namaz • Updates",
-      "category": "Deen",
-      "developer": "Hikma Foundation",
-      "packageName": "com.cobragolem.hikmahub",
-      "versionName": "Coming Soon",
-      "versionCode": 0,
-      "sizeLabel": "~3.2 MB",
-      "rating": "5.0",
-      "tag": "Upcoming",
-      "accentHex": "#8E54E9",
-      "iconType": "hub",
-      "status": "coming_soon",
-      "screenshotsFolder": "hikma-hub",
-      "apkUrl": "",
-      "whatsNew": "• Daily Foundation updates, live programs, Hanafi Namaz timings & study notes",
-      "description": "Official Hikma Foundation community app for live programs, daily updates, Hanafi Namaz timings, youth seminars, and downloadable resources.",
-      "platforms": [
-        "Android"
       ]
     }
   ]

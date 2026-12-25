@@ -40,7 +40,7 @@ data class StoreAppItem(
     val rating: String,
     val tag: String,
     val accentHex: String,
-    val iconType: String,
+    val iconUrl: String,
     val status: String,
     val screenshotsFolder: String,
     val apkUrl: String,
@@ -73,143 +73,23 @@ object CatalogRepository {
     /* In-memory session cache for discovered screenshot URLs per folder */
     private val screenshotCache = mutableMapOf<String, List<String>>()
 
-    private val FALLBACK_JSON = """
+    /* Zero pre-defined or fake apps — everything is 100% auto-fetched from GitHub */
+    private val EMPTY_FALLBACK_JSON = """
     {
       "storeName": "Hikmah Store (Android)",
-      "updatedAt": "2026-12-25",
-      "storeSelfUpdate": {
-        "packageName": "com.cobragolem.hikmahstore.android",
-        "versionName": "1.1.0",
-        "versionCode": 2,
-        "sizeLabel": "4.2 MB",
-        "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/latest/download/hikmahstore-android.apk",
-        "changelog": "Hikmah Store (Android) v1.1.0"
-      },
-      "freshDrop": {
-        "appId": "hikmah-paint",
-        "badge": "Fresh drop • Hikma Foundation",
-        "title": "Paint for Android: Draw & Edit Anywhere",
-        "subtitle": "Windows 11 Fluent Paint with 9 brushes, 23 shapes, layers & Gallery 'Open with Paint'.",
-        "gradientStart": "#1D4ED8",
-        "gradientEnd": "#0EA5E9"
-      },
-      "apps": [
-        {
-          "id": "hikmah-paint",
-          "name": "Paint",
-          "subtitle": "Creative • Drawing • Layers",
-          "category": "Creative",
-          "developer": "Hikma Foundation • Cobra Golem Tech",
-          "packageName": "com.cobragolem.hikmahpaint",
-          "versionName": "1.0.0",
-          "versionCode": 1,
-          "sizeLabel": "3.8 MB",
-          "rating": "4.9",
-          "tag": "Featured",
-          "accentHex": "#2B9BF0",
-          "iconType": "paint",
-          "status": "available",
-          "screenshotsFolder": "hikmah-paint",
-          "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/latest/download/hikmah-paint.apk",
-          "whatsNew": "• Native Windows 11 style Paint for Android\n• Open any photo directly from Gallery / Files / WhatsApp\n• 9 artistic brushes, 23 shapes, layers & transparent PNG export",
-          "description": "Fast, zero-ad native Android Paint built by Cobra Golem Tech for the Hikmah ecosystem. Open images directly from Gallery or File Manager using 'Open with Paint', draw smoothly with 9 artistic brushes, 23 vector shapes, layers, and save PNGs straight to Pictures/HikmahPaint.",
-          "platforms": ["Android", "Hikmah OS (Linux)"]
-        },
-        {
-          "id": "hikmah-waqt",
-          "name": "Hikmah Waqt",
-          "subtitle": "Deen • Hanafi Namaz • Qibla • Tasbih",
-          "category": "Deen",
-          "developer": "Hikma Foundation",
-          "packageName": "com.cobragolem.hikmahwaqt",
-          "versionName": "Coming Soon",
-          "versionCode": 0,
-          "sizeLabel": "~2.5 MB",
-          "rating": "5.0",
-          "tag": "Upcoming",
-          "accentHex": "#22B14C",
-          "iconType": "waqt",
-          "status": "coming_soon",
-          "screenshotsFolder": "hikmah-waqt",
-          "apkUrl": "",
-          "whatsNew": "• Launching soon exclusively on Hikmah Store",
-          "description": "100% ad-free, offline Sunni Hanafi (Misl-e-Sani) Namaz timings, Qibla compass, Digital Tasbih, Masnoon Duas and Sehri/Iftar alerts.",
-          "platforms": ["Android"]
-        },
-        {
-          "id": "hikmah-connect",
-          "name": "Hikmah Connect",
-          "subtitle": "Ecosystem • PC ↔ Phone Wi-Fi Bridge",
-          "category": "Ecosystem",
-          "developer": "Cobra Golem Tech",
-          "packageName": "com.cobragolem.hikmahconnect",
-          "versionName": "Coming Soon",
-          "versionCode": 0,
-          "sizeLabel": "~3.0 MB",
-          "rating": "4.9",
-          "tag": "Upcoming",
-          "accentHex": "#00A2E8",
-          "iconType": "connect",
-          "status": "coming_soon",
-          "screenshotsFolder": "hikmah-connect",
-          "apkUrl": "",
-          "whatsNew": "• Launching soon for Hikmah OS 2.0 + Android",
-          "description": "Connect your Android phone seamlessly to Hikmah OS desktop over local Wi-Fi — instant file transfer, shared clipboard sync, and phone notifications.",
-          "platforms": ["Android", "Hikmah OS (Linux)"]
-        },
-        {
-          "id": "hikmah-scan",
-          "name": "Hikmah Scan",
-          "subtitle": "Utilities • Offline PDF & Doc Scanner",
-          "category": "Utilities",
-          "developer": "Cobra Golem Tech",
-          "packageName": "com.cobragolem.hikmahscan",
-          "versionName": "Coming Soon",
-          "versionCode": 0,
-          "sizeLabel": "~4.0 MB",
-          "rating": "4.8",
-          "tag": "Upcoming",
-          "accentHex": "#FF7F27",
-          "iconType": "scan",
-          "status": "coming_soon",
-          "screenshotsFolder": "hikmah-scan",
-          "apkUrl": "",
-          "whatsNew": "• Zero-watermark student & teacher document scanner",
-          "description": "Scan notes, books, and documents to crisp PDF completely offline with auto-crop and clean B&W filter — zero watermarks, zero subscriptions.",
-          "platforms": ["Android"]
-        },
-        {
-          "id": "hikma-hub",
-          "name": "Hikma Hub",
-          "subtitle": "Foundation • Live Programs • Namaz • Updates",
-          "category": "Deen",
-          "developer": "Hikma Foundation",
-          "packageName": "com.cobragolem.hikmahub",
-          "versionName": "Coming Soon",
-          "versionCode": 0,
-          "sizeLabel": "~3.2 MB",
-          "rating": "5.0",
-          "tag": "Upcoming",
-          "accentHex": "#8E54E9",
-          "iconType": "hub",
-          "status": "coming_soon",
-          "screenshotsFolder": "hikma-hub",
-          "apkUrl": "",
-          "whatsNew": "• Daily Foundation updates, live programs, Hanafi Namaz timings & study notes",
-          "description": "Official Hikma Foundation community app for live programs, daily updates, Hanafi Namaz timings, youth seminars, and downloadable resources.",
-          "platforms": ["Android"]
-        }
-      ]
+      "updatedAt": "",
+      "apps": []
     }
     """.trimIndent()
 
-    private fun httpGetString(urlStr: String, timeoutMs: Int = 7000): String? {
+    private fun httpGetString(urlStr: String, timeoutMs: Int = 8000): String? {
         return try {
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "HikmahStore-Android/1.1")
+                useCaches = false
+                setRequestProperty("User-Agent", "HikmahStore-Android/1.2")
                 setRequestProperty("Cache-Control", "no-cache")
             }
             if (conn.responseCode in 200..299) {
@@ -234,13 +114,6 @@ object CatalogRepository {
         screenshotCache.clear()
     }
 
-    /*
-     * Automatically discovers ANY image filenames inside `screenshots/<folder>/` on GitHub!
-     * 1. Checks fast rate-limit-free `screenshots/index.json` (auto-updated by GitHub Actions on push)
-     * 2. Falls back to GitHub Contents API `api.github.com/repos/.../contents/screenshots/<folder>`
-     *    so newly uploaded screenshots show up immediately even before Actions runs!
-     * Returns emptyList() if folder has no images — UI hides the screenshots section cleanly.
-     */
     fun fetchAppScreenshots(folderName: String): List<String> {
         if (folderName.isBlank()) return emptyList()
         screenshotCache[folderName]?.let { return it }
@@ -289,7 +162,7 @@ object CatalogRepository {
         return urls
     }
 
-    fun loadCachedOrFallback(context: Context): StoreCatalog {
+    fun loadCachedOrEmpty(context: Context): StoreCatalog {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val cached = prefs.getString(KEY_CACHED_JSON, null)
         if (!cached.isNullOrBlank()) {
@@ -297,11 +170,12 @@ object CatalogRepository {
                 return parseCatalog(cached)
             } catch (_: Exception) {}
         }
-        return parseCatalog(FALLBACK_JSON)
+        return parseCatalog(EMPTY_FALLBACK_JSON)
     }
 
     fun fetchRemoteCatalog(context: Context): StoreCatalog? {
-        val raw = httpGetString(CATALOG_URL, 8000) ?: return null
+        val bust = "$CATALOG_URL?t=${System.currentTimeMillis()}"
+        val raw = httpGetString(bust, 9000) ?: return null
         return try {
             val parsed = parseCatalog(raw)
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -318,15 +192,15 @@ object CatalogRepository {
     fun parseCatalog(jsonStr: String): StoreCatalog {
         val root = JSONObject(jsonStr)
         val storeName = root.optString("storeName", "Hikmah Store (Android)")
-        val updatedAt = root.optString("updatedAt", "2026-12-25")
+        val updatedAt = root.optString("updatedAt", "")
 
         val selfObj = root.optJSONObject("storeSelfUpdate")
         val selfUpdate = if (selfObj != null) {
             StoreSelfUpdate(
                 packageName = selfObj.optString("packageName", "com.cobragolem.hikmahstore.android"),
-                versionName = selfObj.optString("versionName", "1.1.0"),
-                versionCode = selfObj.optInt("versionCode", 2),
-                sizeLabel = selfObj.optString("sizeLabel", "4.2 MB"),
+                versionName = selfObj.optString("versionName", "1.2.0"),
+                versionCode = selfObj.optInt("versionCode", 3),
+                sizeLabel = selfObj.optString("sizeLabel", "5.6 MB"),
                 apkUrl = selfObj.optString("apkUrl", ""),
                 changelog = selfObj.optString("changelog", "")
             )
@@ -356,6 +230,8 @@ object CatalogRepository {
                 }
                 if (pList.isEmpty()) pList.add("Android")
                 val idVal = o.optString("id", "app_$i")
+                val defaultIconUrl =
+                    "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/$idVal/icon.png"
                 apps.add(
                     StoreAppItem(
                         id = idVal,
@@ -370,8 +246,8 @@ object CatalogRepository {
                         rating = o.optString("rating", "5.0"),
                         tag = o.optString("tag", ""),
                         accentHex = o.optString("accentHex", "#1E88E5"),
-                        iconType = o.optString("iconType", "default"),
-                        status = o.optString("status", "coming_soon"),
+                        iconUrl = o.optString("iconUrl", defaultIconUrl).ifBlank { defaultIconUrl },
+                        status = o.optString("status", "available"),
                         screenshotsFolder = o.optString("screenshotsFolder", idVal),
                         apkUrl = o.optString("apkUrl", ""),
                         whatsNew = o.optString("whatsNew", ""),
