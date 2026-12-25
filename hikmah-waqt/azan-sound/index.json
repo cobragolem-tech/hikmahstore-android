@@ -2,5 +2,7 @@
   "normal-azan": [
     "\u200bdefault-azan.mp3"
   ],
-  "fajr-azan": []
+  "fajr-azan": [
+    "\u200bdefault-azan.mp3"
+  ]
 }
