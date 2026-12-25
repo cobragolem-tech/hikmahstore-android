@@ -266,6 +266,18 @@ class WaqtPrefs(context: Context) {
         return item
     }
 
+    var azanMasterEnabled: Boolean
+        get() = sp.getBoolean("azan_master_on", true)
+        set(v) = sp.edit().putBoolean("azan_master_on", v).apply()
+
+    var selectedNormalAzan: String
+        get() = sp.getString("sel_normal_azan", "default") ?: "default"
+        set(v) = sp.edit().putString("sel_normal_azan", v).apply()
+
+    var selectedFajrAzan: String
+        get() = sp.getString("sel_fajr_azan", "default") ?: "default"
+        set(v) = sp.edit().putString("sel_fajr_azan", v).apply()
+
     fun deleteCustomZikr(id: String) {
         val list = getCustomZikrs().filterNot { it.id == id }
         saveCustomZikrs(list)

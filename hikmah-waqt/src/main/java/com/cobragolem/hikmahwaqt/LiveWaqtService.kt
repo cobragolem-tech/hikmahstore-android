@@ -208,7 +208,7 @@ class LiveWaqtService : Service() {
         val times = PrayerTimeEngine.calculateForDate(
             now, prefs.lat, prefs.lng, prefs.fiqh, prefs.calcMethod, prefs.allOffsets()
         )
-        val hijri = PrayerTimeEngine.getHijriDate(now, prefs.hijriAdjust)
+        val hijri = PrayerTimeEngine.getHijriDate(now, prefs.hijriAdjust, PrayerTimeEngine.isAfterMaghrib(now, times))
         val st = PrayerTimeEngine.getLiveStatus(now, times)
 
         /* Line 1 (Salatuk style): "Nalasopara  |  15 Rajab 1448" */

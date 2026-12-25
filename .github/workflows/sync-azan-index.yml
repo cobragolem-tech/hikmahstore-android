@@ -1,0 +1,50 @@
+name: Sync Azan Sounds Index
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'hikmah-waqt/azan-sound/**'
+      - '!hikmah-waqt/azan-sound/index.json'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-azan-index:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate hikmah-waqt/azan-sound/index.json
+        run: |
+          python3 - << 'PYEOF'
+          import os, json
+          base = "hikmah-waqt/azan-sound"
+          os.makedirs(base, exist_ok=True)
+          exts = (".mp3", ".ogg", ".m4a", ".wav")
+          normal, fajr = [], []
+          for f in sorted(os.listdir(base)):
+              fl = f.lower()
+              if not fl.endswith(exts): continue
+              if fl in ("default-azan.mp3", "default-fajr-azan.mp3"): continue
+              sz = os.path.getsize(os.path.join(base, f))
+              entry = {"name": f, "size": sz}
+              if "fajr" in fl:
+                  fajr.append(entry)
+              else:
+                  normal.append(entry)
+          with open(os.path.join(base, "index.json"), "w") as fp:
+              json.dump({"normal": normal, "fajr": fajr}, fp, indent=2)
+          print("Generated azan-sound/index.json:", {"normal": normal, "fajr": fajr})
+          PYEOF
+
+      - name: Commit updated index.json if changed
+        run: |
+          git config user.name "Hikmah Store Bot"
+          git config user.email "bot@cobragolem.in"
+          git add hikmah-waqt/azan-sound/index.json
+          git diff --staged --quiet || (git commit -m "chore: auto-sync azan-sound/index.json" && git push)
+

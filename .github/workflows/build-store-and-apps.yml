@@ -19,6 +19,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Bundle Default Offline Azans into Hikmah Waqt res/raw
+        run: |
+          mkdir -p hikmah-waqt/src/main/res/raw
+          if [ -f "hikmah-waqt/azan-sound/default-azan.mp3" ]; then
+            cp -f "hikmah-waqt/azan-sound/default-azan.mp3" "hikmah-waqt/src/main/res/raw/default_azan.mp3"
+            echo "[OK] Bundled default-azan.mp3 into res/raw/default_azan.mp3"
+          fi
+          if [ -f "hikmah-waqt/azan-sound/default-fajr-azan.mp3" ]; then
+            cp -f "hikmah-waqt/azan-sound/default-fajr-azan.mp3" "hikmah-waqt/src/main/res/raw/default_fajr_azan.mp3"
+            echo "[OK] Bundled default-fajr-azan.mp3 into res/raw/default_fajr_azan.mp3"
+          fi
+          ls -lh hikmah-waqt/src/main/res/raw/ || true
+
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:
@@ -67,17 +80,20 @@ jobs:
           name: hikmah-ecosystem-signed-apks
           path: dist/*.apk
 
-      - name: Publish to GitHub Release (v1.6.0)
+      - name: Publish to GitHub Release (v1.7.0)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.6.0
-          name: Hikmah Ecosystem Final Signed Release (v1.6.0)
+          tag_name: v1.7.0
+          name: Hikmah Waqt v1.3.0 Complete Azan & Maghrib Hijri Release (v1.7.0)
           body: |
-            ### Official Final Permanently Signed Release (v1.6.0)
-            - **Consistent Signing Key:** Seamless 1-tap updates & Hikmah Store self-updates forever!
-            - **Hikmah Store v1.3.0** (`hikmahstore-android.apk`)
-            - **Hikmah Waqt v1.2.0** (`hikmah-waqt.apk`) — Always-On Live Namaz Notification (+ elapsed / - last hour), Fixed Sunni Masjid Finder, Background/Battery Setup Popup
-            - **Paint v1.0.1** (`hikmah-paint.apk`)
+            ### Hikmah Ecosystem Release v1.7.0 (Permanently Signed)
+            - **Hikmah Waqt v1.3.0** (`hikmah-waqt.apk`):
+              - Hijri Date & Arabic/Urdu Day auto-advance right after Maghrib
+              - Full-Screen Azan Alarm Popup (Assalamu Alaikum, Rakaat list, 15-min DND, Tap/Swipe Dismiss, Volume key control)
+              - Azan Theme Settings (Master ON/OFF, Offline Bundled Default Azans + GitHub Fetchable Azans)
+              - Hero Durood Sharif + Auto-Sizing 1-Line Top Bar
+              - Smart Qibla Accuracy (Green High ✓ / Orange Medium ✕ / Red Low ✕ + Vector Figure-8 Calibration Diagram)
+            - **Hikmah Store v1.3.0** & **Paint v1.0.1** included
           files: |
             dist/hikmahstore-android.apk
             dist/hikmah-paint.apk

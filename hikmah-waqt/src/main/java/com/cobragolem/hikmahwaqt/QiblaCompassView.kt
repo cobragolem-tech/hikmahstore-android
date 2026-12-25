@@ -151,3 +151,70 @@ class QiblaCompassView(context: Context) : View(context) {
     }
 }
 
+
+/* Clean Vector Figure-8 (∞) Phone Calibration Diagram shown whenever compass accuracy is Low or Medium */
+class Figure8CalibrationView(context: Context) : View(context) {
+    var darkMode: Boolean = true
+    var accentColor: Int = Color.parseColor("#F59E0B")
+
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 1f || h <= 1f) return
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val rx = w * 0.34f
+        val ry = h * 0.32f
+
+        /* Infinity / Figure-8 trajectory */
+        path.reset()
+        path.moveTo(cx, cy)
+        path.cubicTo(cx + rx * 0.65f, cy - ry * 1.15f, cx + rx * 1.15f, cy + ry * 1.15f, cx, cy)
+        path.cubicTo(cx - rx * 0.65f, cy - ry * 1.15f, cx - rx * 1.15f, cy + ry * 1.15f, cx, cy)
+
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 5f
+        p.strokeCap = Paint.Cap.ROUND
+        p.color = accentColor
+        p.pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
+        canvas.drawPath(path, p)
+        p.pathEffect = null
+
+        /* Direction arrowheads on both loops */
+        p.style = Paint.Style.FILL
+        fun drawArrow(ax: Float, ay: Float, dirX: Float) {
+            path.reset()
+            path.moveTo(ax + dirX * 10f, ay)
+            path.lineTo(ax - dirX * 5f, ay - 7f)
+            path.lineTo(ax - dirX * 5f, ay + 7f)
+            path.close()
+            canvas.drawPath(path, p)
+        }
+        drawArrow(cx + rx * 0.58f, cy - ry * 0.42f, 1f)
+        drawArrow(cx - rx * 0.58f, cy + ry * 0.42f, -1f)
+
+        /* Tilted Smartphone icon in center of Figure-8 */
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(-22f)
+        val pw = min(w, h) * 0.24f
+        val ph = pw * 1.75f
+        p.style = Paint.Style.FILL
+        p.color = if (darkMode) Color.parseColor("#1E293B") else Color.parseColor("#334155")
+        canvas.drawRoundRect(RectF(-pw * 0.5f, -ph * 0.5f, pw * 0.5f, ph * 0.5f), 8f, 8f, p)
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 3f
+        p.color = accentColor
+        canvas.drawRoundRect(RectF(-pw * 0.5f, -ph * 0.5f, pw * 0.5f, ph * 0.5f), 8f, 8f, p)
+        /* Screen glow */
+        p.style = Paint.Style.FILL
+        p.color = if (darkMode) Color.parseColor("#0F2E1D") else Color.parseColor("#D1FAE5")
+        canvas.drawRoundRect(RectF(-pw * 0.38f, -ph * 0.36f, pw * 0.38f, ph * 0.34f), 4f, 4f, p)
+        canvas.restore()
+    }
+}
+

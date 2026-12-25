@@ -340,9 +340,15 @@ object PrayerTimeEngine {
         }
     }
 
-    /* Kuwaiti / Tabular Hijri Calendar with manual moon adjustment (-2..+2 days) */
-    fun getHijriDate(cal: Calendar, adjustDays: Int): HijriDateInfo {
-        val c = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, adjustDays) }
+    /*
+     * Islamic Hijri Calendar & Weekday:
+     * In Islam, the new date & weekday start immediately after MAGHRIB!
+     * Pass `afterMaghrib = true` when current time >= today's Maghrib (before midnight)
+     * so Hijri date & Arabic/Urdu weekday advance by +1 while Gregorian stays until 12:00 AM.
+     */
+    fun getHijriDate(cal: Calendar, adjustDays: Int, afterMaghrib: Boolean = false): HijriDateInfo {
+        val islamicShift = if (afterMaghrib) 1 else 0
+        val c = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, adjustDays + islamicShift) }
         val day = c.get(Calendar.DAY_OF_MONTH)
         val month = c.get(Calendar.MONTH) + 1
         val year = c.get(Calendar.YEAR)
@@ -357,7 +363,9 @@ object PrayerTimeEngine {
         val hDay = (l3 - (709L * hMonth) / 24L).toInt().coerceIn(1, 30)
         val hYear = (30L * n + j - 30L).toInt()
 
-        val dow = cal.get(Calendar.DAY_OF_WEEK).coerceIn(1, 7)
+        /* Islamic weekday also shifts after Maghrib (e.g., Fri after Maghrib -> As-Sabt / Haftah) */
+        val dayCal = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, islamicShift) }
+        val dow = dayCal.get(Calendar.DAY_OF_WEEK).coerceIn(1, 7)
         return HijriDateInfo(
             day = hDay,
             monthIndex = hMonth,
@@ -366,6 +374,11 @@ object PrayerTimeEngine {
             arabicDayName = ARABIC_DAYS[dow],
             urduDayName = URDU_DAYS[dow]
         )
+    }
+
+    fun isAfterMaghrib(now: Calendar, times: DailyPrayerTimes): Boolean {
+        val nowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+        return nowMin >= times.maghribMin
     }
 
     /* Great-circle Qibla Bearing (0..360 deg from True North) & Distance in km */
@@ -420,6 +433,18 @@ object PrayerTimeEngine {
     fun formatMinutes24h(totalMin: Int): String {
         val m = ((totalMin % 1440) + 1440) % 1440
         return String.format("%02d:%02d", m / 60, m % 60)
+    }
+
+
+    fun rakaatBreakdownFor(prayerName: String): String {
+        return when (prayerName.lowercase()) {
+            "fajr" -> "2 Sunnat-e-Mu'akkadah  •  2 Farz"
+            "zuhr", "dhuhr" -> "4 Sunnat  •  4 Farz  •  2 Sunnat  •  2 Nafl"
+            "asr" -> "4 Sunnat (Ghair Mu'akkadah)  •  4 Farz"
+            "maghrib" -> "3 Farz  •  2 Sunnat  •  2 Nafl"
+            "isha" -> "4 Sunnat  •  4 Farz  •  2 Sunnat  •  2 Nafl  •  3 Witr  •  2 Nafl"
+            else -> "Hayya 'alas-Salah  •  Hayya 'alal-Falah"
+        }
     }
 }
 

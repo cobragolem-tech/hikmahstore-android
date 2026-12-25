@@ -22,7 +22,12 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextWatcher
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -38,15 +43,17 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.widget.TextViewCompat
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private companion object {
-        const val APP_VERSION = "1.2.0"
+        const val APP_VERSION = "1.3.0"
         const val REPO_URL = "https://github.com/cobragolem-tech/hikmahstore-android"
         const val WEB_URL = "https://cobragolem.in"
     }
@@ -90,17 +97,33 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var tvTasbihTarget: TextView? = null
     private var tvTasbihTotal: TextView? = null
 
-    /* Qibla Compass Sensors */
+    /* Live Hijri refresh ref (updates immediately after Maghrib!) */
+    private var tvHeroHijriLine: TextView? = null
+    private var lastAfterMaghribFlag: Boolean? = null
+
+    /* Qibla Compass Sensors + Real Field Interference Detection */
     private var sensorManager: SensorManager? = null
     private var qiblaCompassView: QiblaCompassView? = null
     private var tvQiblaStatus: TextView? = null
     private var tvQiblaAccuracy: TextView? = null
+    private var figure8Container: LinearLayout? = null
+    private var figure8View: Figure8CalibrationView? = null
+    private var tvFigure8Hint: TextView? = null
     private var lastSmoothedAzimuth = 0f
     private var wasAlignedLast = false
+    private var sensorReportedAcc = SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM
+    private var lastMagFieldUt = 45f
     private val accelVals = FloatArray(3)
     private val magVals = FloatArray(3)
     private var hasAccel = false
     private var hasMag = false
+
+    /* Remote Azan list session cache */
+    private var remoteNormalAzans: List<RemoteAzanItem>? = null
+    private var remoteFajrAzans: List<RemoteAzanItem>? = null
+    private var loadingNormalAzans = false
+    private var loadingFajrAzans = false
+    private val downloadingAzans = mutableSetOf<String>()
 
     private val tickerHandler = Handler(Looper.getMainLooper())
     private val tickerRunnable = object : Runnable {
@@ -195,10 +218,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             requestGpsOnce()
         }
 
-        /* First-launch Background & Unrestricted Battery onboarding popup */
-        if (!prefs.bgSetupPrompted && !isBatteryUnrestricted()) {
+        /* First-launch Background, Overlay & Alarm onboarding popup */
+        if (!prefs.bgSetupPrompted && (!isBatteryUnrestricted() || !canDrawOverlaysCompat())) {
             tickerHandler.postDelayed({
-                if (!isFinishing && !isDestroyed && !isBatteryUnrestricted()) {
+                if (!isFinishing && !isDestroyed && (!isBatteryUnrestricted() || !canDrawOverlaysCompat())) {
                     showBackgroundPermissionDialog(isFirstLaunch = true)
                 }
             }, 700L)
@@ -226,6 +249,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         super.onPause()
         tickerHandler.removeCallbacks(tickerRunnable)
         stopCompassSensors()
+        AzanManager.stopPreview()
     }
 
     /* Volume Up/Down Hardware Key Counting on Tasbih Tab! */
@@ -344,15 +368,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         topBar.addView(WaqtLogoView(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
         })
-        topBar.addView(TextView(this).apply {
+        val titleTv = TextView(this).apply {
             text = "Hikmah Waqt"
-            textSize = 17.5f
             includeFontPadding = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER_VERTICAL
             setTypeface(null, Typeface.BOLD)
             setTextColor(p.textPrimary)
-            setPadding(dp(9), 0, dp(6), 0)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
+            setPadding(dp(8), 0, dp(6), 0)
+            layoutParams = LinearLayout.LayoutParams(0, dp(28), 1f)
+        }
+        TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+            titleTv, 11, 18, 1, TypedValue.COMPLEX_UNIT_SP
+        )
+        topBar.addView(titleTv)
 
         /* Compact Location Pill */
         val locPill = LinearLayout(this).apply {
@@ -375,7 +405,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             includeFontPadding = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            maxWidth = dp(88)
+            maxWidth = dp(96)
             setTypeface(null, Typeface.BOLD)
             setTextColor(p.textPrimary)
         })
@@ -450,6 +480,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun buildOverlayBody(tag: String): View {
         return when (tag) {
             "menu" -> buildMenuSettingsBody()
+            "azan_theme" -> buildAzanThemeBody()
+            "azan_normal" -> buildAzanPickerBody(forFajr = false)
+            "azan_fajr" -> buildAzanPickerBody(forFajr = true)
             "fatiha" -> buildFatihaBody()
             "fiqh" -> buildFiqhSettingsBody()
             "offsets" -> buildOffsetsBody()
@@ -525,6 +558,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun popOverlayAnimated() {
+        AzanManager.stopPreview()
         val top = overlayViews.lastOrNull() ?: return
         val dim = overlayDimViews.lastOrNull()
         val under = if (overlayViews.size >= 2) overlayViews[overlayViews.size - 2] else mainShellLayout
@@ -582,7 +616,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         tvHeroActiveName = null; tvHeroActiveTime = null; tvHeroNextLine = null
         tvMakroohBanner = null
         tvTasbihCount = null; tvTasbihTarget = null; tvTasbihTotal = null
-        qiblaCompassView = null; tvQiblaStatus = null; tvQiblaAccuracy = null
+        tvHeroHijriLine = null; qiblaCompassView = null; tvQiblaStatus = null; tvQiblaAccuracy = null; figure8Container = null; figure8View = null; tvFigure8Hint = null
 
         contentContainer.removeAllViews()
         when (activeTab) {
@@ -603,7 +637,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val times = (if (viewingToday) todayTimes else displayTimes) ?: return View(this)
         val now = Calendar.getInstance()
         val targetCal = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, dayOffset) }
-        val hijri = PrayerTimeEngine.getHijriDate(targetCal, prefs.hijriAdjust)
+        val afterMaghribNow = PrayerTimeEngine.isAfterMaghrib(now, todayTimes ?: times)
+        lastAfterMaghribFlag = afterMaghribNow
+        val hijri = PrayerTimeEngine.getHijriDate(targetCal, prefs.hijriAdjust, afterMaghrib = afterMaghribNow)
         val status = PrayerTimeEngine.getLiveStatus(now, todayTimes ?: times)
         val gregStr = SimpleDateFormat("EEE, dd MMM yyyy", Locale.US).format(targetCal.time)
         val clockStr = SimpleDateFormat("hh:mm:ss a", Locale.US).format(now.time)
@@ -616,7 +652,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         /* 1. LIVE 2.5D MASJID + GARDEN + REAL-TIME SUN/MOON HERO CARD */
         val heroFrame = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(232)).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(274)).apply {
                 setMargins(0, 0, 0, dp(12))
             }
         }
@@ -773,6 +809,31 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         splitRow.addView(rightCol)
         heroOverlay.addView(splitRow)
 
+        /* Centered Durood Sharif Banner between Namaz Timings & Hijri Date Bar */
+        val duroodBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(6), dp(2), dp(6), dp(8))
+        }
+        duroodBox.addView(TextView(this).apply {
+            text = "اَلصَّلٰوةُ وَالسَّلَامُ عَلَيْكَ يَا رَسُوْلَ اللّٰهِ ﷺ"
+            textSize = 15.5f
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#FEF9C3"))
+        })
+        duroodBox.addView(TextView(this).apply {
+            text = "Assalatu Wassalamu 'Alayka Ya RasulAllah ﷺ"
+            textSize = 10.5f
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setPadding(0, dp(2), 0, 0)
+        })
+        heroOverlay.addView(duroodBox)
+
         /* Bottom Hijri Date Bar with Left (‹) / Right (›) Buttons + Swipe Left/Right Gesture! */
         val dateBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -799,7 +860,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             setPadding(dp(8), 0, dp(8), 0)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        dateCenter.addView(TextView(this).apply {
+        val hijriTv = TextView(this).apply {
             text = "${hijri.arabicDayName} (${hijri.urduDayName}) • ${hijri.day} ${hijri.monthName} ${hijri.year} AH"
             textSize = 11.5f
             gravity = Gravity.CENTER
@@ -807,7 +868,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             ellipsize = TextUtils.TruncateAt.END
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
-        })
+        }
+        tvHeroHijriLine = hijriTv
+        dateCenter.addView(hijriTv)
         dateCenter.addView(TextView(this).apply {
             text = "$gregStr • Sehri ${PrayerTimeEngine.formatMinutes12h(times.sehriEndMin)} • Iftar ${PrayerTimeEngine.formatMinutes12h(times.maghribMin)}"
             textSize = 10f
@@ -1055,6 +1118,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     it.visibility = View.GONE
                 }
             }
+        }
+        val afterM = PrayerTimeEngine.isAfterMaghrib(now, times)
+        if (lastAfterMaghribFlag != null && afterM != lastAfterMaghribFlag) {
+            lastAfterMaghribFlag = afterM
+            val tCal = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, dayOffset) }
+            val h = PrayerTimeEngine.getHijriDate(tCal, prefs.hijriAdjust, afterMaghrib = afterM)
+            tvHeroHijriLine?.text = "${h.arabicDayName} (${h.urduDayName}) • ${h.day} ${h.monthName} ${h.year} AH"
+            LiveWaqtService.sync(this)
         }
         val minNow = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
         if (minNow != lastSkyUpdateMin) {
@@ -1641,7 +1712,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         dlg.show()
     }
 
-    /* ==================== TAB 3: LIVE MAGNETIC QIBLA COMPASS ==================== */
+    /* ==================== TAB 3: LIVE MAGNETIC QIBLA COMPASS (ACCURACY + FIGURE-8) ==================== */
 
     private fun startCompassSensors() {
         val sm = sensorManager ?: return
@@ -1650,12 +1721,70 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             sm.registerListener(this, rot, SensorManager.SENSOR_DELAY_UI)
         } else {
             sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
-            sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
+        }
+        /* Always listen to Magnetometer to measure real magnetic field (µT) and detect metal interference! */
+        sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)?.let {
+            sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
         }
     }
 
     private fun stopCompassSensors() {
         sensorManager?.unregisterListener(this)
+    }
+
+    private fun computeEffectiveCompassAccuracy(): Int {
+        /* Earth's true magnetic field is ~25..65 µT. Outside this range = real interference even if sensor lies "HIGH"! */
+        val fieldLevel = when {
+            lastMagFieldUt < 18f || lastMagFieldUt > 85f -> SensorManager.SENSOR_STATUS_ACCURACY_LOW
+            lastMagFieldUt < 24f || lastMagFieldUt > 68f -> SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM
+            else -> SensorManager.SENSOR_STATUS_ACCURACY_HIGH
+        }
+        val repLevel = when (sensorReportedAcc) {
+            SensorManager.SENSOR_STATUS_ACCURACY_HIGH -> SensorManager.SENSOR_STATUS_ACCURACY_HIGH
+            SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM -> SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM
+            else -> SensorManager.SENSOR_STATUS_ACCURACY_LOW
+        }
+        return minOf(fieldLevel, repLevel)
+    }
+
+    private fun updateCompassAccuracyUi() {
+        val p = pal()
+        val accTv = tvQiblaAccuracy ?: return
+        val eff = computeEffectiveCompassAccuracy()
+
+        val prefix = "Sensor Accuracy: "
+        val suffix: String
+        val col: Int
+        when (eff) {
+            SensorManager.SENSOR_STATUS_ACCURACY_HIGH -> {
+                suffix = "High ✓"
+                col = Color.parseColor("#22C55E")
+                figure8Container?.visibility = View.GONE
+            }
+            SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM -> {
+                suffix = "Medium ✕"
+                col = Color.parseColor("#F59E0B")
+                figure8Container?.visibility = View.VISIBLE
+                figure8View?.apply { darkMode = p.dark; accentColor = col; invalidate() }
+                tvFigure8Hint?.text = "Medium accuracy — phone ko hawa mein Figure-8 (∞) ghumayein"
+                tvFigure8Hint?.setTextColor(col)
+            }
+            else -> {
+                suffix = "Low ✕"
+                col = Color.parseColor("#EF4444")
+                figure8Container?.visibility = View.VISIBLE
+                figure8View?.apply { darkMode = p.dark; accentColor = col; invalidate() }
+                tvFigure8Hint?.text = "Magnetic interference — metal se door hat kar Figure-8 (∞) ghumayein"
+                tvFigure8Hint?.setTextColor(col)
+            }
+        }
+
+        val sb = SpannableStringBuilder(prefix + suffix).apply {
+            setSpan(ForegroundColorSpan(p.textSecondary), 0, prefix.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(col), prefix.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(StyleSpan(Typeface.BOLD), prefix.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        accTv.text = sb
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -1671,6 +1800,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             System.arraycopy(event.values, 0, accelVals, 0, 3); hasAccel = true
         } else if (event.sensor.type == Sensor.TYPE_MAGNETIC_FIELD) {
             System.arraycopy(event.values, 0, magVals, 0, 3); hasMag = true
+            val x = event.values[0]; val y = event.values[1]; val z = event.values[2]
+            lastMagFieldUt = sqrt(x * x + y * y + z * z)
+            updateCompassAccuracyUi()
         }
 
         if (azDeg == null && hasAccel && hasMag) {
@@ -1706,12 +1838,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
         if (activeTab != 3) return
-        val txt = when (accuracy) {
-            SensorManager.SENSOR_STATUS_ACCURACY_HIGH -> "Sensor Accuracy: High ✓"
-            SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM -> "Sensor Accuracy: Medium"
-            else -> "Low Accuracy — Phone ko Figure-8 (∞) mein ghumayein"
+        if (sensor?.type == Sensor.TYPE_MAGNETIC_FIELD || sensor?.type == Sensor.TYPE_ROTATION_VECTOR) {
+            sensorReportedAcc = accuracy
+            updateCompassAccuracyUi()
         }
-        tvQiblaAccuracy?.text = txt
     }
 
     private fun buildQiblaTab(): View {
@@ -1719,10 +1849,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val qb = PrayerTimeEngine.qiblaBearingDegrees(prefs.lat, prefs.lng)
         val distKm = PrayerTimeEngine.distanceToKaabaKm(prefs.lat, prefs.lng)
 
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(16), dp(14), dp(16), dp(24))
+            setPadding(dp(16), dp(12), dp(16), dp(26))
         }
 
         val infoCard = LinearLayout(this).apply {
@@ -1743,9 +1874,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         body.addView(infoCard)
 
         val compass = QiblaCompassView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(280), dp(280)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(264), dp(264)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                setMargins(0, dp(22), 0, dp(14))
+                setMargins(0, dp(18), 0, dp(12))
             }
         }
         compass.updateHeading(lastSmoothedAzimuth, qb.toFloat(), prefs.darkMode)
@@ -1761,15 +1892,42 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         body.addView(stTv)
 
         val accTv = TextView(this).apply {
-            text = "Magnetic Compass Active (100% Offline)"
-            textSize = 12f; setTextColor(p.textSecondary); gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, 0)
+            textSize = 13.5f; gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(6))
         }
         tvQiblaAccuracy = accTv
         body.addView(accTv)
 
+        /* Figure-8 Calibration Visual Card (Auto-shows on Medium/Low accuracy, hides on High!) */
+        val f8Box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(6), 0, 0) }
+        }
+        val f8View = Figure8CalibrationView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(180), dp(82)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+        }
+        val f8Hint = TextView(this).apply {
+            textSize = 12f; gravity = Gravity.CENTER; setTypeface(null, Typeface.BOLD)
+            setPadding(dp(6), dp(4), dp(6), 0)
+        }
+        f8Box.addView(f8View)
+        f8Box.addView(f8Hint)
+        figure8Container = f8Box
+        figure8View = f8View
+        tvFigure8Hint = f8Hint
+        body.addView(f8Box)
+
+        updateCompassAccuracyUi()
         startCompassSensors()
-        return body
+        scroll.addView(body)
+        return scroll
     }
 
     /* ==================== OVERLAY SCREENS (PREDICTIVE BACK ANIMATED!) ==================== */
@@ -1800,6 +1958,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             orientation = LinearLayout.VERTICAL
             background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
         }
+        val azanSub = if (!prefs.azanMasterEnabled) "OFF — Tap to enable Azan sound & alarm"
+                      else "ON • Azan & Fajr Azan themes"
+        grp.addView(makeSettingsRow(
+            "Azan Theme",
+            azanSub
+        ) { pushOverlay("azan_theme", "Azan Theme") })
+        grp.addView(makeDivider())
+
         grp.addView(makeSettingsRow(
             "Fiqh & Calculation",
             "${prefs.fiqh.label} • ${prefs.calcMethod.shortLabel}"
@@ -1860,22 +2026,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         grp.addView(liveRow)
         grp.addView(makeDivider())
 
-        val bgUnrestricted = isBatteryUnrestricted()
+        val bgAllOk = isBatteryUnrestricted() && canDrawOverlaysCompat()
         grp.addView(makeSettingsRow(
-            "Background & Battery Permission",
-            if (bgUnrestricted) "Unrestricted ✓ — Namaz alarms background mein active hain"
-            else "Restricted ⚠ — Tap karke Unrestricted allow karein"
+            "Background, Overlay & Alarms",
+            if (bgAllOk) "All Permissions Active ✓ (Unrestricted + Display Over Apps)"
+            else "Action needed ⚠ — Tap to allow Background & Display Over Apps"
         ) {
             showBackgroundPermissionDialog(isFirstLaunch = false)
         })
         grp.addView(makeDivider())
 
         grp.addView(makeSettingsRow(
-            "Test Namaz Notification",
-            "Check karein ki phone par Namaz alert aa raha hai ya nahi"
+            "Test Full-Screen Azan Alarm",
+            "Full-screen Azan popup, sound, DND & swipe dismiss preview karein"
         ) {
-            PrayerAlarmScheduler.showPrayerNotification(this, "Test Namaz", "Now", prefs.cityName)
-            Toast.makeText(this, "Test notification sent!", Toast.LENGTH_SHORT).show()
+            val nowStr = SimpleDateFormat("hh:mm a", Locale.US).format(Date())
+            AzanPlaybackService.startAzan(this, "Fajr", nowStr, prefs.cityName)
         })
         grp.addView(makeDivider())
 
@@ -2547,6 +2713,312 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
 
+
+    /* ==================== AZAN THEME SETTINGS & GITHUB FETCHABLE AZANS ==================== */
+
+    private fun buildAzanThemeBody(): View {
+        val p = pal()
+        val scroll = ScrollView(this)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(26))
+        }
+
+        /* Master ON/OFF Switch for ALL Azans */
+        val masterCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
+            setPadding(dp(18), dp(15), dp(16), dp(15))
+        }
+        val mCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        mCol.addView(TextView(this).apply {
+            text = "Azan Sound & Full-Screen Alarm"
+            textSize = 15.5f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
+        })
+        mCol.addView(TextView(this).apply {
+            text = if (prefs.azanMasterEnabled) "ON — Har Namaz ke waqt Azan bajegi" else "OFF — Sirf silent notification aayega"
+            textSize = 12f; setTextColor(p.textSecondary); setPadding(0, dp(2), dp(8), 0)
+        })
+        val sw = SwitchCompat(this).apply {
+            isChecked = prefs.azanMasterEnabled
+            setOnCheckedChangeListener { _, chk ->
+                prefs.azanMasterEnabled = chk
+                rebuildOpenOverlaysForTheme()
+            }
+        }
+        masterCard.addView(mCol)
+        masterCard.addView(sw)
+        masterCard.setOnClickListener { sw.toggle() }
+        body.addView(masterCard)
+
+        if (prefs.azanMasterEnabled) {
+            body.addView(makeSectionHeading("Choose Azan Sound"))
+            val grp = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
+            }
+
+            val normName = if (prefs.selectedNormalAzan == AzanManager.DEFAULT_ID) "Default Azan (Offline Built-in)"
+                           else prefs.selectedNormalAzan.substringBeforeLast(".").replace("-", " ").replace("_", " ")
+            val fajrName = if (prefs.selectedFajrAzan == AzanManager.DEFAULT_ID) "Default Fajr Azan (Offline Built-in)"
+                           else prefs.selectedFajrAzan.substringBeforeLast(".").replace("-", " ").replace("_", " ")
+
+            grp.addView(makeSettingsRow("Azan (Zuhr, Asr, Maghrib, Isha)", "Selected: $normName") {
+                pushOverlay("azan_normal", "Azan Sound")
+            })
+            grp.addView(makeDivider())
+            grp.addView(makeSettingsRow("Fajr Azan", "Selected: $fajrName") {
+                pushOverlay("azan_fajr", "Fajr Azan Sound")
+            })
+            body.addView(grp)
+
+            body.addView(makeSectionHeading("Preview Full-Screen Alarm"))
+            val testCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
+            }
+            testCard.addView(makeSettingsRow("Test Azan Alarm Screen", "Live preview of full-screen popup, audio & DND") {
+                val nowStr = SimpleDateFormat("hh:mm a", Locale.US).format(Date())
+                AzanPlaybackService.startAzan(this, "Zuhr", nowStr, prefs.cityName)
+            })
+            body.addView(testCard)
+        }
+
+        scroll.addView(body)
+        return scroll
+    }
+
+    private fun fetchRemoteAzansAsync(forFajr: Boolean) {
+        if (forFajr && loadingFajrAzans) return
+        if (!forFajr && loadingNormalAzans) return
+        if (forFajr) loadingFajrAzans = true else loadingNormalAzans = true
+
+        Thread {
+            val res = AzanManager.fetchRemoteAzans(forFajr)
+            runOnUiThread {
+                if (forFajr) {
+                    loadingFajrAzans = false
+                    remoteFajrAzans = res
+                } else {
+                    loadingNormalAzans = false
+                    remoteNormalAzans = res
+                }
+                val topTag = overlayTags.lastOrNull()
+                if ((forFajr && topTag == "azan_fajr") || (!forFajr && topTag == "azan_normal")) {
+                    rebuildOpenOverlaysForTheme()
+                }
+            }
+        }.start()
+    }
+
+    private fun buildAzanPickerBody(forFajr: Boolean): View {
+        val p = pal()
+        val cachedList = if (forFajr) remoteFajrAzans else remoteNormalAzans
+        val isLoading = if (forFajr) loadingFajrAzans else loadingNormalAzans
+        if (cachedList == null && !isLoading) {
+            fetchRemoteAzansAsync(forFajr)
+        }
+
+        val selectedId = if (forFajr) prefs.selectedFajrAzan else prefs.selectedNormalAzan
+        val scroll = ScrollView(this)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(28))
+        }
+
+        /* 1. Built-in Default Azan Card (Always Offline, Cannot Be Deleted!) */
+        val defCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            val defSel = (selectedId == AzanManager.DEFAULT_ID)
+            background = WaqtTheme.roundedBox(if (defSel) p.activeRowBg else p.surface, dp(16).toFloat(),
+                if (defSel) p.accent else p.divider, dp(1))
+            setPadding(dp(14), dp(14), dp(12), dp(14))
+            setOnClickListener {
+                if (forFajr) prefs.selectedFajrAzan = AzanManager.DEFAULT_ID
+                else prefs.selectedNormalAzan = AzanManager.DEFAULT_ID
+                rebuildOpenOverlaysForTheme()
+            }
+        }
+        val defPlaying = AzanManager.isPreviewing(AzanManager.DEFAULT_ID)
+        defCard.addView(makeActionPill(if (defPlaying) "❚❚" else "▶", filled = defPlaying) {
+            AzanManager.togglePreview(this, AzanManager.DEFAULT_ID, forFajr) {
+                runOnUiThread { rebuildOpenOverlaysForTheme() }
+            }
+        })
+        val defCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        defCol.addView(TextView(this).apply {
+            text = if (forFajr) "Default Fajr Azan" else "Default Azan"
+            textSize = 15f; setTypeface(null, Typeface.BOLD)
+            setTextColor(if (selectedId == AzanManager.DEFAULT_ID) p.accent else p.textPrimary)
+        })
+        val hasRaw = AzanManager.getBundledDefaultRawId(this, forFajr) != 0
+        defCol.addView(TextView(this).apply {
+            text = if (hasRaw) "Bundled Offline • Always available" else "System Default Tone (Built-in)"
+            textSize = 11.5f; setTextColor(p.textSecondary)
+        })
+        defCard.addView(defCol)
+        if (selectedId == AzanManager.DEFAULT_ID) {
+            defCard.addView(TextView(this).apply {
+                text = "✓"; textSize = 18f; setTypeface(null, Typeface.BOLD); setTextColor(p.accent)
+                setPadding(dp(6), 0, dp(4), 0)
+            })
+        }
+        body.addView(defCard)
+
+        /* 2. Extra Downloadable Azans from GitHub (hikmah-waqt/azan-sound/) */
+        val hdrRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(16), dp(2), dp(8))
+        }
+        hdrRow.addView(TextView(this).apply {
+            text = "More Azan Sounds (GitHub)"
+            textSize = 14.5f; setTypeface(null, Typeface.BOLD); setTextColor(p.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        hdrRow.addView(makeActionPill("Refresh", filled = false) {
+            if (forFajr) remoteFajrAzans = null else remoteNormalAzans = null
+            fetchRemoteAzansAsync(forFajr)
+            rebuildOpenOverlaysForTheme()
+        })
+        body.addView(hdrRow)
+
+        when {
+            isLoading -> {
+                body.addView(ProgressBar(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                        gravity = Gravity.CENTER_HORIZONTAL; setMargins(0, dp(22), 0, dp(8))
+                    }
+                })
+                body.addView(makeEmptyMsg("Fetching Azan sounds from GitHub..."))
+            }
+            cachedList.isNullOrEmpty() -> {
+                body.addView(makeEmptyMsg("Abhi koi extra ${if (forFajr) "Fajr " else ""}Azan sound upload nahi hua hai.\nDefault Azan bina internet ke ready hai."))
+            }
+            else -> {
+                val listCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = WaqtTheme.roundedBox(p.surface, dp(16).toFloat(), p.divider, dp(1))
+                }
+                cachedList.forEachIndexed { idx, item ->
+                    val downloaded = AzanManager.isDownloaded(this, item.fileName)
+                    val isDlNow = downloadingAzans.contains(item.fileName)
+                    val isSel = downloaded && (selectedId == item.fileName)
+                    val isPlay = AzanManager.isPreviewing(item.fileName)
+
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                        if (isSel) setBackgroundColor(p.activeRowBg)
+                        setPadding(dp(12), dp(12), dp(10), dp(12))
+                        setOnClickListener {
+                            if (downloaded) {
+                                if (forFajr) prefs.selectedFajrAzan = item.fileName
+                                else prefs.selectedNormalAzan = item.fileName
+                                rebuildOpenOverlaysForTheme()
+                            } else if (!isDlNow) {
+                                Toast.makeText(this@MainActivity, "Tap Download first to use offline", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+
+                    if (downloaded) {
+                        row.addView(makeActionPill(if (isPlay) "❚❚" else "▶", filled = isPlay) {
+                            AzanManager.togglePreview(this, item.fileName, forFajr) {
+                                runOnUiThread { rebuildOpenOverlaysForTheme() }
+                            }
+                        })
+                    }
+
+                    val col = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(if (downloaded) dp(10) else dp(4), 0, dp(8), 0)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    col.addView(TextView(this).apply {
+                        text = item.displayName
+                        textSize = 14.5f; setTypeface(null, Typeface.BOLD)
+                        setTextColor(if (isSel) p.accent else p.textPrimary)
+                    })
+                    col.addView(TextView(this).apply {
+                        text = when {
+                            isDlNow -> "Downloading..."
+                            downloaded -> "Downloaded • Tap to select"
+                            else -> "${item.sizeLabel} • Tap Download for offline use"
+                        }
+                        textSize = 11.5f; setTextColor(p.textSecondary)
+                    })
+                    row.addView(col)
+
+                    if (downloaded) {
+                        if (isSel) {
+                            row.addView(TextView(this).apply {
+                                text = "✓"; textSize = 17f; setTypeface(null, Typeface.BOLD); setTextColor(p.accent)
+                                setPadding(dp(4), 0, dp(6), 0)
+                            })
+                        }
+                        val delBtn = FrameLayout(this).apply {
+                            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+                            setOnClickListener {
+                                AzanManager.deleteDownloaded(this@MainActivity, item.fileName, forFajr)
+                                Toast.makeText(this@MainActivity, "Deleted from phone", Toast.LENGTH_SHORT).show()
+                                rebuildOpenOverlaysForTheme()
+                            }
+                        }
+                        delBtn.addView(WaqtIconView(this, WaqtIconType.CLOSE, p.textSecondary).apply {
+                            layoutParams = FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER)
+                        })
+                        row.addView(delBtn)
+                    } else {
+                        row.addView(makeActionPill(if (isDlNow) "..." else "Download", filled = !isDlNow) {
+                            if (isDlNow) return@makeActionPill
+                            downloadingAzans.add(item.fileName)
+                            rebuildOpenOverlaysForTheme()
+                            Thread {
+                                val ok = AzanManager.downloadAzan(this, item)
+                                runOnUiThread {
+                                    downloadingAzans.remove(item.fileName)
+                                    Toast.makeText(
+                                        this,
+                                        if (ok) "Downloaded '${item.displayName}'" else "Download failed",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    rebuildOpenOverlaysForTheme()
+                                }
+                            }.start()
+                        })
+                    }
+
+                    listCard.addView(row)
+                    if (idx < cachedList.lastIndex) listCard.addView(makeDivider())
+                }
+                body.addView(listCard)
+            }
+        }
+
+        scroll.addView(body)
+        return scroll
+    }
+
+    private fun canDrawOverlaysCompat(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(this) else true
+    }
+
+    private fun openOverlayPermissionSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                startActivity(intent)
+                return
+            } catch (_: Exception) {}
+        }
+        openAppBatterySettings()
+    }
+
     /* ==================== BACKGROUND & UNRESTRICTED BATTERY PERMISSION ==================== */
 
     private fun isBatteryUnrestricted(): Boolean {
@@ -2605,6 +3077,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val cardBg = if (p.dark) p.surfaceElevated else Color.WHITE
         val dlg = AlertDialog.Builder(this).create()
         val unrestricted = isBatteryUnrestricted()
+        val overlayOk = canDrawOverlaysCompat()
         val exactAlarmOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             (getSystemService(Context.ALARM_SERVICE) as? AlarmManager)?.canScheduleExactAlarms() ?: true
         } else true
@@ -2644,6 +3117,26 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     prefs.bgSetupPrompted = true
                     dlg.dismiss()
                     openBatteryAllowPopup()
+                }
+            })
+        }
+
+        if (!overlayOk) {
+            card.addView(TextView(this).apply {
+                text = "Allow Display Over Other Apps (Azan Popup)"
+                textSize = 13.5f; includeFontPadding = false
+                setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
+                setTextColor(if (unrestricted) p.primaryBtnText else p.accent)
+                background = if (unrestricted) WaqtTheme.roundedBox(p.primaryBtnBg, dp(20).toFloat())
+                             else WaqtTheme.roundedBox(Color.TRANSPARENT, dp(20).toFloat(), p.outlineStroke, dp(1))
+                setPadding(dp(16), dp(11), dp(16), dp(11))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, dp(8)) }
+                setOnClickListener {
+                    prefs.bgSetupPrompted = true
+                    dlg.dismiss()
+                    openOverlayPermissionSettings()
                 }
             })
         }

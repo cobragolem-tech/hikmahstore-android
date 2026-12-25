@@ -118,10 +118,30 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
         val name = intent.getStringExtra("prayer_name") ?: "Namaz"
         val time = intent.getStringExtra("prayer_time") ?: ""
         val city = intent.getStringExtra("city_name") ?: ""
-        PrayerAlarmScheduler.showPrayerNotification(context, name, time, city)
-        /* Reschedule next day cleanly */
+        val prefs = WaqtPrefs(context)
+
+        if (prefs.azanMasterEnabled) {
+            AzanPlaybackService.startAzan(context, name, time, city)
+        } else {
+            PrayerAlarmScheduler.showPrayerNotification(context, name, time, city)
+        }
+
+        /* Reschedule next day cleanly + refresh live notification */
         PrayerAlarmScheduler.scheduleAllForToday(context)
         LiveWaqtService.sync(context)
+    }
+}
+
+class DndRestoreReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                if (nm != null && nm.isNotificationPolicyAccessGranted) {
+                    nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
+                }
+            }
+        } catch (_: Exception) {}
     }
 }
 
