@@ -7,17 +7,40 @@
     "versionCode": 4,
     "sizeLabel": "5.6 MB",
     "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/latest/download/hikmahstore-android.apk",
-    "changelog": "v1.2.1: Pull-to-refresh + auto-refresh on launch, dynamic app icons fetched from each app's GitHub folder, handle-only bottom sheet swipe, fixed fullscreen screenshot viewer with gallery controls, dedicated Settings & Appearance switch screen, About tab, and zero dummy apps."
+    "changelog": "Hikmah Store (Android) v1.2.1 with Predictive Back animation, full-screen handle swipe, and live Hikmah Waqt launch."
   },
   "freshDrop": {
-    "appId": "hikmah-paint",
+    "appId": "hikmah-waqt",
     "badge": "Fresh drop • Hikma Foundation",
-    "title": "Paint for Android: Draw & Edit Anywhere",
-    "subtitle": "Windows 11 Fluent Paint with 9 brushes, 23 shapes, layers & Gallery 'Open with Paint'.",
-    "gradientStart": "#1D4ED8",
-    "gradientEnd": "#0EA5E9"
+    "title": "Hikmah Waqt: Ad-Free Namaz & Ibadat",
+    "subtitle": "Offline 4 Sunni Mazahib (Hanafi default), Live Masjid Sky, Panj Ganj-e-Qadriya, Qibla & Fatiha Guide.",
+    "gradientStart": "#0F3D28",
+    "gradientEnd": "#22B14C"
   },
   "apps": [
+    {
+      "id": "hikmah-waqt",
+      "name": "Hikmah Waqt",
+      "subtitle": "Deen • Namaz • Qibla • Panj Ganj-e-Qadriya",
+      "category": "Deen",
+      "developer": "Hikma Foundation • Cobra Golem Tech",
+      "packageName": "com.cobragolem.hikmahwaqt",
+      "versionName": "1.0.0",
+      "versionCode": 1,
+      "sizeLabel": "4.8 MB",
+      "rating": "5.0",
+      "tag": "New",
+      "accentHex": "#22B14C",
+      "iconUrl": "https://raw.githubusercontent.com/cobragolem-tech/hikmahstore-android/main/hikmah-waqt/icon.png",
+      "status": "available",
+      "screenshotsFolder": "hikmah-waqt",
+      "apkUrl": "https://github.com/cobragolem-tech/hikmahstore-android/releases/latest/download/hikmah-waqt.apk",
+      "whatsNew": "• 100% Ad-Free, Offline Namaz Timings for all 4 Sunni Mazahib (Hanafi default + Shafi'i, Maliki, Hanbali)\n• Live 2.5D Masjid + Garden Sky that shifts with Sun & Moon\n• Dual live countdown (Current ends in + Next Namaz in), Arabic day names, Hijri ±2d adjust, 3 Makrooh Auqat & Nafl timings\n• Panj Ganj-e-Qadriya Tasbih (auto-selects current Namaz wazifa + 11× Durood-e-Ghausia + Volume-key count)\n• Minimal Easy Fatiha ka Tareeqa, Live Magnetic Qibla Compass & Nearby Sunni Masjid Finder",
+      "description": "Fast, 100% ad-free and offline-first Islamic utility built by Hikma Foundation & Cobra Golem Tech. Features accurate apparent solar Namaz calculations (Hanafi Misl-e-Sani default with 1-tap switch to Shafi'i, Maliki, Hanbali), local masjid ±10 min offsets, 3 Mamnu/Makrooh auqat alerts, Ishraq/Chasht/Awwabin/Tahajjud timings, live 2.5D Masjid sky, Panj Ganj-e-Qadriya Tasbih, Fatiha ka Tareeqa, offline Qibla compass, and strict nearby Sunni Masjid finder.",
+      "platforms": [
+        "Android"
+      ]
+    },
     {
       "id": "hikmah-paint",
       "name": "Paint",

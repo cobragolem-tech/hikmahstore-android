@@ -15,4 +15,5 @@ dependencyResolutionManagement {
 rootProject.name = "hikmahstore-android"
 include(":hikmahstore-android")
 include(":hikmah-paint")
+include(":hikmah-waqt")
 
